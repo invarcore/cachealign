@@ -75,7 +75,7 @@ CacheAlign is engineered to operate with near-zero latency overhead:
 * **In-Process Python SDK**: $\le 0.7\text{ ms}$ overhead per request (in-memory string partitioning and dictionary sorting).
 * **Rust Sidecar Proxy**: $\le 1.2\text{ ms}$ p99 overhead (asynchronous tokio pipeline with zero allocation parsing).
 
-Because prompt caching reduces Time-to-First-Token (TTFT) by $400\text{ ms}$ to $1,500\text{ ms}$, CacheAlign produces a **net latency reduction of over 50%**.
+Net end-to-end TTFT impact depends on prefix length meeting provider minimums, KV cache eviction pressure, and upstream WAN inference routing latency.
 
 ---
 

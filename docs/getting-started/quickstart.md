@@ -6,16 +6,16 @@ Get started with **CacheAlign** in under 60 seconds.
 
 ## 1. Installation
 
-Install CacheAlign via pip:
+Install CacheAlign directly from the Git repository (PyPI publication is deferred during pre-release/clearance review):
 
 ```bash
 # Basic installation
-pip install cachealign
+pip install "git+https://github.com/invarcore/cachealign.git"
 
 # Or install with optional provider SDK dependencies
-pip install "cachealign[anthropic]"
-pip install "cachealign[openai]"
-pip install "cachealign[all]"
+pip install "cachealign[anthropic] @ git+https://github.com/invarcore/cachealign.git"
+pip install "cachealign[openai] @ git+https://github.com/invarcore/cachealign.git"
+pip install "cachealign[all] @ git+https://github.com/invarcore/cachealign.git"
 ```
 
 ---

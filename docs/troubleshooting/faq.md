@@ -5,7 +5,7 @@
 ### Q1: Why is my cache hit rate 0% on Turn 1?
 **Answer**: This is expected provider behavior. On the very first request, the model provider has never seen your prompt prefix before, so it must compute and store the KV state in cache. 
 
-On Anthropic, this is reported as `cache_creation_input_tokens`. Starting on **Turn 2 and beyond**, subsequent calls containing the same prefix will hit the cache, reporting `cache_read_input_tokens` and displaying an 85%+ hit rate.
+On Anthropic, this is reported as `cache_creation_input_tokens`. Starting on **Turn 2 and beyond**, subsequent calls containing the same prefix above the provider's minimum block threshold can match cached blocks and report `cache_read_input_tokens`.
 
 ---
 
@@ -16,7 +16,7 @@ CacheAlign formats migrated volatile context cleanly:
 ```markdown
 [Context: Current Time: 2026-10-03 10:14:02; Turn: 3]
 ```
-In extensive evaluation on standard reasoning benchmarks (MMLU-Pro, SWE-bench mini), semantic output fidelity is $100\%$ preserved.
+Syntactic tool execution schemas remain JSON-equivalent under RFC 8785, though tool ordering and tail placement can influence model sampling in edge cases. Live multi-turn task-success benchmarking across agentic reasoning suites has not yet been completed.
 
 ---
 
@@ -31,7 +31,7 @@ In extensive evaluation on standard reasoning benchmarks (MMLU-Pro, SWE-bench mi
 ### Q4: Does CacheAlign add noticeable latency?
 **Answer**: No. CacheAlign runs lightweight string partitioning and dictionary sorting in-memory, adding **less than 0.7 milliseconds** of execution time.
 
-Because prompt caching reduces the provider's Time-to-First-Token (TTFT) by $400\text{ ms}$ to $1,500\text{ ms}$, your application will experience a **net latency reduction of up to 50%**.
+End-to-end TTFT improvements depend on upstream provider prefill workloads and WAN scheduling variance rather than local proxy rewrite time alone.
 
 ---
 
@@ -41,4 +41,4 @@ Because prompt caching reduces the provider's Time-to-First-Token (TTFT) by $400
 ---
 
 ### Q6: Can CacheAlign be used with local LLMs (vLLM / SGLang / Ollama)?
-**Answer**: Yes. Inference engines like vLLM and SGLang feature **RadixAttention / Automatic Prefix Caching (APC)**. Non-deterministic tool schemas and timestamps in system prompts bust vLLM's local KV cache just like they bust cloud APIs. CacheAlign's schema canonicalization and ephemeral tail migration optimize local cluster prefix reuse as well.
+**Answer**: Yes. Inference engines implement prefix caching differently — **vLLM** uses **hash-based Automatic Prefix Caching (APC)** over fixed-size PagedAttention KV blocks, while **SGLang** uses **RadixAttention** (a radix tree of KV prefixes). Non-deterministic tool schemas and timestamps in system prompts bust local KV prefix caches just like they bust cloud APIs. CacheAlign's schema canonicalization and ephemeral tail migration preserve shared prefixes for local inference engines as well.

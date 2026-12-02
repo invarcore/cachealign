@@ -75,57 +75,54 @@ Offline cost simulation: 10-turn enterprise ReAct agent loop (Claude Sonnet 4.6 
 
 *Run the offline simulation locally: `python benchmarks/eval_react_loop.py`*
 
-### Historical Single-Run Live Hardware Trace (NVIDIA NIM / Nemotron 3 Ultra 550B — Methodology Caveat & Clean Re-Run)
+### Salted 3-Arm Live Trace (NVIDIA NIM / `nvidia/nemotron-3-ultra-550b-a55b`)
 
-Archived single-run GitHub Actions CI trace on NVIDIA NIM ([Run #43703220052](https://github.com/invarcore/cachealign/actions/runs/43703220052)) across 4 arms on the Enterprise Data Agent workload. *Note on caveats uncovered in audit:* (a) arms ran sequentially without cross-arm prefix isolation, causing Arm 3b Turn 1 to reuse warm prefix blocks cached by Arm 3a; (b) `Cost` used proxy Anthropic `$3.00/$3.75/$0.30` accounting rather than native NIM billing and double-charged uncached cold tokens (`cache_write + base_input`) in the legacy script; and (c) latency measured blocking non-streaming completion time rather than true streaming TTFT (explaining why Arm 3a/3b total response time exceeded Arm 1).
-
-| Arm | Architecture / Staging | Input Tokens | Cached Tokens | CTR (%) | Proxy Cost (Legacy Bug) | Non-Streaming Duration |
-| :--- | :--- | :---: | :---: | :---: | :---: | :---: |
-| **Arm 1** | Raw Baseline (Shuffled tools, volatile timestamp at token 0) | 11,576 | 0 | **0.0%** | $0.0856 (archived bug) | 6,207 ms |
-| **Arm 2** | Naive Provider (Developer prompt caching, unaligned header) | 11,576 | 0 | **0.0%** | $0.0856 (archived bug) | 5,340 ms |
-| **Arm 3a** | **CacheAlign Direct** (`OpenAIAdapter`, canonical tools, tail migration) | 11,614 | 8,768 | **75.5%** | $0.0187 (archived) | 8,456 ms |
-| **Arm 3b** | **CacheAlign LiteLLM** (reused warm prefix from Arm 3a) | 11,614 | 8,768 | **75.5%** | $0.0187 (archived) | 11,185 ms |
-
-*Clean 3-Arm Live NIM Re-Run (`benchmarks/results/3arm_benchmark_results.json`, 3 turns/arm, salted per-arm prefixes, fixed `$0.0` non-Anthropic proxy cost & true streaming TTFT):* On `data_agent`, Raw (`17,472` tokens) and Naive (`17,469` tokens) measured **`0.0%` CTR**, whereas CacheAlign Direct (`8,768 / 17,535` cached) achieved **`50.0%` CTR** (`9,280.3 ms` p50 TTFT) and CacheAlign LiteLLM (`8,768 / 17,541` cached) achieved **`49.99%` CTR** (`6,815.2 ms` p50 TTFT); smaller `rotating_rag` (`~7.3K` total tokens across 3 turns) and `coding_loop` (`~8.6K` total tokens) remained at **`0.0%` CTR** below NIM's ~4K prefix-caching threshold. *(Isolated 2-turn smoke probe history in `observatory/cache_probe_history.jsonl` also showed `7,550 ms -> 1,970 ms` response time and `82.2%` CTR; note historical row 1 showed pre-warmed `cache_read_tokens: 4384` on `cold_seed` due to an un-salted prior prefix.)*
+On `nvidia/nemotron-3-ultra-550b-a55b` (`benchmarks/results/3arm_benchmark_results.json`, 3 turns per arm with salted per-arm prefixes using `uv run python benchmarks/run_3arm_benchmark.py --backend live --workload all --turns 3`): on `data_agent`, Raw (`0 / 17,472` cached) and Naive (`0 / 17,469` cached) measured **`0.0%` CTR**, whereas CacheAlign Direct (`8,768 / 17,535` cached across 3 turns: Turn 1 cold write `0` + Turns 2–3 warm reads) and CacheAlign LiteLLM (`8,768 / 17,541` cached) triggered NIM prefix caching; smaller `rotating_rag` (`~7.3K` input tokens across 3 turns) and `coding_loop` (`~8.6K` input tokens across 3 turns) remained at `0` cached tokens below NIM's ~4K-token prefix threshold. *(An earlier un-salted 2-turn smoke trace in `observatory/cache_probe_history.jsonl` from `2026-11-15T10:16:05Z` showed `4,384` cached tokens on `cold_seed` due to prior prefix collisions and is excluded as a cold-to-warm baseline.)*
 
 ### Offline Trace-Driven KV-Cache Simulation Matrix (N=30 Deterministic Replay Iterations)
 
-Statistically evaluated across $N=30$ deterministic trace replay iterations per provider/workload arm with Student's $t$ confidence bounds ($\nu=29, t_{0.025, 29} = 2.045$):
+Evaluated via `uv run python benchmarks/run_multirun_benchmark.py --iterations 30 --workload all --provider all` ([multirun_benchmark_summary.json](benchmarks/results/multirun_benchmark_summary.json)). Token counts, Cached Token Ratio (CTR), and modeled cost savings are **deterministic** across replay iterations (zero variance, `std = 0`, no confidence interval); simulated TTFT uses synthetic uniform latency draws ($N=30$ runs, $\nu=29, t_{0.025, 29} = 2.045$):
 
-| Provider | Workload | Arm | Cached Token Ratio (CTR) | Cost Savings vs Raw | Invalidation Penalty | p50 TTFT (Simulated Hardware) |
+| Provider Model | Workload | Arm | Cached Token Ratio (CTR) | Modeled Cost Savings vs Raw | Modeled Write Surcharge | p50 TTFT (Synthetic Simulation) |
 | :--- | :--- | :--- | :---: | :---: | :---: | :---: |
-| **Anthropic** | Enterprise Data Agent | Arm 1 (Raw) | 0.0% ± 0.0% | — | — | 373.5 ± 3.4 ms |
-| | | Arm 2 (Naive) | 0.0% ± 0.0% | — | +19.3% | 400.5 ± 5.9 ms |
-| | | **Arm 3a (Direct)** | **86.4% ± 0.0%** | **59.7% ± 0.0%** | — | **50.3 ± 1.0 ms** |
-| | | **Arm 3b (LiteLLM)** | **86.6% ± 0.0%** | **60.1% ± 0.0%** | — | **50.0 ± 1.2 ms** |
-| **OpenAI** | Enterprise Data Agent | Arm 1 (Raw) | 0.0% ± 0.0% | — | — | 374.8 ± 3.9 ms |
-| | | Arm 2 (Naive) | 0.0% ± 0.0% | — | — | 398.9 ± 3.9 ms |
-| | | **Arm 3a (Direct)** | **86.7% ± 0.0%** | **34.5% ± 0.0%** | — | **49.7 ± 0.9 ms** |
-| | | **Arm 3b (LiteLLM)** | **86.6% ± 0.0%** | **35.8% ± 0.0%** | — | **49.3 ± 1.1 ms** |
-| **vLLM** | Enterprise Data Agent | Arm 1 (Raw) | 0.0% ± 0.0% | — | — | 379.9 ± 4.0 ms |
-| | | Arm 2 (Naive) | 0.0% ± 0.0% | — | — | 398.1 ± 4.5 ms |
-| | | **Arm 3a (Direct)** | **86.4% ± 0.0%** | **59.5% ± 0.0%** | — | **50.1 ± 1.0 ms** |
-| | | **Arm 3b (LiteLLM)** | **86.6% ± 0.0%** | **60.0% ± 0.0%** | — | **49.4 ± 0.9 ms** |
+| **Anthropic (sim)** | Enterprise Data Agent | Arm 1 (Raw) | 0.0% (deterministic) | — | — | 373.5 ± 3.4 ms |
+| | | Arm 2 (Naive) | 0.0% (deterministic) | — | +19.3% | 400.5 ± 5.9 ms |
+| | | **Arm 3a (Direct)** | **86.4% (deterministic)** | **59.7% (deterministic)** | — | **50.3 ± 1.0 ms** |
+| | | **Arm 3b (LiteLLM)** | **86.6% (deterministic)** | **60.1% (deterministic)** | — | **50.0 ± 1.2 ms** |
+| **OpenAI (sim)** | Enterprise Data Agent | Arm 1 (Raw) | 0.0% (deterministic) | — | — | 374.8 ± 3.9 ms |
+| | | Arm 2 (Naive) | 0.0% (deterministic) | — | — | 398.9 ± 3.9 ms |
+| | | **Arm 3a (Direct)** | **86.7% (deterministic)** | **34.5% (deterministic)** | — | **49.7 ± 0.9 ms** |
+| | | **Arm 3b (LiteLLM)** | **86.6% (deterministic)** | **35.8% (deterministic)** | — | **49.3 ± 1.1 ms** |
+| **vLLM (sim)** | Enterprise Data Agent | Arm 1 (Raw) | 0.0% (deterministic) | — | — | 379.9 ± 4.0 ms |
+| | | Arm 2 (Naive) | 0.0% (deterministic) | — | — | 398.1 ± 4.5 ms |
+| | | **Arm 3a (Direct)** | **86.4% (deterministic)** | **59.5% (deterministic)** | — | **50.1 ± 1.0 ms** |
+| | | **Arm 3b (LiteLLM)** | **86.6% (deterministic)** | **60.0% (deterministic)** | — | **49.4 ± 0.9 ms** |
 
 > **Measurement Methodology & Latency Physics (Synthetic / Non-Live):**
-> This table reflects an **offline trace-replay simulation** ($N=30$ iterations) using `HardenedKVCacheSimulator` (`execution_mode: deterministic_simulation`). Because input token sequences are deterministic across iterations, token-accounting variance is $\pm 0.0\%$. Simulated p50 TTFT ($\sim 50\text{ ms}$) is a synthetic uniform draw modeling cached block lookup vs $\sim 375\text{ ms}$ prefill, **not** live API calls over the network. Live multi-run provider validation across current models remains open and is required before claiming live cost savings.
+> This table reflects an **offline trace-replay simulation** ($N=30$ iterations) using `HardenedKVCacheSimulator` (`execution_mode: deterministic_simulation`). CTR and modeled cost ratios are deterministic across trace iterations (zero variance; no confidence interval applies). Simulated p50 TTFT ($\sim 50\text{ ms}$) is a synthetic uniform draw modeling cached block lookup vs $\sim 375\text{ ms}$ prefill, **not** live API calls over the network. Live multi-run provider validation across current models remains open and is required before claiming live cost savings.
 > 
 > **Task Success & Model Behavior Guardrail:** Tool declaration canonicalization alters the sequence in which tool definitions are presented to the model. While syntactic tool execution schemas remain identical under RFC 8785, token ordering can influence tool choice in edge cases. Live multi-turn task success benchmarking across complex agentic workflows has not yet been executed and remains an active requirement before claiming cost reduction without output divergence.
 
-*Run the simulation locally: `python benchmarks/run_multirun_benchmark.py --iterations 30 --workload all --provider all`*
+### Live Multi-Run Benchmark (NVIDIA NIM, `nvidia/nemotron-3-ultra-550b-a55b`, 2026-11-26)
 
-### Live Multi-Run Statistical Benchmark (NVIDIA NIM, N=30 Iterations)
+Executed `2026-11-26T15:28:43Z` against `nvidia/nemotron-3-ultra-550b-a55b` (`N = 30` independent 2-turn iterations per arm, `240` logged turns, salted per-iteration prefixes) via:
 
-Statistically evaluated across $N=30$ **live API** iterations (`240` logged turns, `2` turns per run, `4,384 / 5,849` warm prefix tokens cached per Turn 2, salted per-iteration prefixes, `95%` Student's $t$ confidence bounds) against `nvidia/nemotron-3-ultra-550b-a55b` ([multirun_live_summary.json](benchmarks/results/multirun_live_summary.json)):
+```bash
+uv run python benchmarks/run_multirun_benchmark.py --backend live --live-provider nvidia_nim --workload data_agent --iterations 30 --turns 2
+```
 
-| Arm | Cached Token Ratio (CTR) [Mean ± 95% CI] | Cached Tokens (Turn 2) | Live Hosted p50 TTFT [Mean ± 95% CI] |
-| :--- | :---: | :---: | :---: |
-| **Arm 1 (`raw_baseline`)** | `0.0% ± 0.00%` | `0 / 5,827` | `10,807.6 ± 1,661.9 ms` (`5,024.7–27,625.5 ms`) |
-| **Arm 2 (`naive_provider`)** | `0.0% ± 0.00%` | `0 / 5,827` | `13,290.1 ± 2,149.4 ms` (`6,721.1–32,785.1 ms`) |
-| **Arm 3a (`cachealign_direct`)** | **`37.6% ± 0.00%`** (`37.60%`) | **`4,384 / 5,849`** | `11,945.6 ± 2,682.2 ms` (`5,714.5–36,611.5 ms`) |
-| **Arm 3b (`cachealign_litellm`)** | **`37.6% ± 0.00%`** (`37.58%`) | **`4,384 / 5,849`** | `13,428.5 ± 4,122.2 ms` (`4,095.5–59,317.7 ms`) |
+Raw logs: [multirun_live_logs.jsonl](benchmarks/results/multirun_live_logs.jsonl) | Summary: [multirun_live_summary.json](benchmarks/results/multirun_live_summary.json).
 
-*Live Scope & Credit Boundary:* Over 2 turns on NVIDIA NIM (`min_prefix ~ 4,000` tokens), Turn 1 populates the cache (`0%`) and Turn 2 achieves ~75% warm prefix reuse (`37.6%` overall CTR across 2 turns; `rotating_rag` and `coding_loop` workloads remain below NIM's ~4K caching threshold). Multi-provider paid `N=30` runs across OpenRouter/Anthropic/OpenAI/Gemini remain pending paid API credits (initial OpenRouter probe hit `HTTP 402 Payment Required` at `$0.00` account balance). Resume-safe execution with periodic summary checkpoints (`--resume --checkpoint-every 5`) is supported in `benchmarks/run_multirun_benchmark.py`.
+Because NIM prefix hits matched an identical `4,384`-token aligned prefix on `30 / 30` iterations, Turn-1, Turn-2, and 2-turn cumulative CTR have zero variance across iterations (`deterministic`; no confidence interval reported). Network-routed TTFT (`4,095.5–59,317.7 ms`) carries wide WAN queuing variance across all arms:
+
+| Arm | Turn 1 CTR (Cold Seed) | Turn 2 CTR (Warm Turn) | 2-Turn Cumulative CTR | Turn 2 Cached / Input Tokens | Live Hosted p50 TTFT [Mean ± 95% Student's $t$ CI] |
+| :--- | :---: | :---: | :---: | :---: | :---: |
+| **Arm 1 (`raw_baseline`)** | `0.0%` (deterministic) | `0.0%` (deterministic) | `0.0%` (deterministic) | `0 / 5,825–5,828` | `10,807.6 ± 1,661.9 ms` (`5,024.7–27,625.5 ms`) |
+| **Arm 2 (`naive_provider`)** | `0.0%` (deterministic) | `0.0%` (deterministic) | `0.0%` (deterministic) | `0 / 5,824–5,827` | `13,290.1 ± 2,149.4 ms` (`6,721.1–32,785.1 ms`) |
+| **Arm 3a (`cachealign_direct`)** | `0.0%` (`0 / 5,812–5,815`, deterministic) | **`74.97%`** (deterministic) | **`37.59%`** (deterministic) | **`4,384 / 5,846–5,849`** | `11,945.6 ± 2,682.2 ms` (`5,714.5–36,611.5 ms`) |
+| **Arm 3b (`cachealign_litellm`)** | `0.0%` (`0 / 5,814–5,817`, deterministic) | **`74.94%`** (deterministic) | **`37.58%`** (deterministic) | **`4,384 / 5,848–5,851`** | `13,428.5 ± 4,122.2 ms` (`4,095.5–59,317.7 ms`) |
+
+*Live Scope & Latency Caveat:* On a 2-turn probe where Turn 1 seeds the cache (`0.0%` cached) and Turn 2 hits the aligned prefix (`4,384 / ~5,848 = ~75.0%` Turn-2 CTR), 2-turn cumulative CTR is structurally bounded near half of the Turn-2 rate (`~37.6%`). Hosted WAN TTFT confidence intervals overlap across all 4 arms and reflect public-endpoint scheduling jitter rather than measured end-to-end latency savings. `rotating_rag` and `coding_loop` workloads remain below NIM's ~4K-token caching threshold, and multi-provider `N=30` runs across Anthropic/OpenAI/Gemini/OpenRouter remain pending API credits. Resume-safe execution with periodic checkpoints (`--resume --checkpoint-every 5`) is supported in `benchmarks/run_multirun_benchmark.py`.
 
 ---
 
@@ -274,7 +271,7 @@ docker compose -f docker-compose.test.yml up --build --abort-on-container-exit -
 
 This spins up:
 1. `mock-cache-server`: Lightweight local KV-cache simulation server emulating real Anthropic & OpenAI prefix caching with latency simulation.
-2. `smoke-test`: Isolated client container running multi-turn ReAct loops across the bridge network to verify **~88% TTFT reduction** and **1,000 cached tokens**.
+2. `smoke-test`: Isolated client container running multi-turn ReAct loops across the bridge network to verify deterministic cached token alignment (`1,000` cached tokens in the local mock simulation).
 
 ## ❓ Frequently Asked Questions (FinOps Physics)
 
@@ -285,7 +282,7 @@ Sorting the top-level tool list with `sorted(tools, key=lambda x: x['name'])` is
 3. **Cross-Provider Schema Mapping**: Normalizes tool schema representations across Anthropic (`name`, `input_schema`), OpenAI (`type: "function"`, `function: {name, parameters}`), and Gemini (`function_declarations`).
 
 ### What is "Volatile Tail Migration" and why does token position matter?
-Provider KV caches (such as Anthropic prompt caching, OpenAI automatic caching, and vLLM PagedAttention) evaluate token sequences sequentially starting from index 0. If a runtime framework injects dynamic context (e.g. `Current Time: 2026-11-26 11:53:00`, transient user IDs, or ephemeral request headers) at token index 0, the KV-cache engine treats the entire downstream prompt as a cache miss ($0\%$ CTR). 
+Provider KV caches (such as Anthropic prompt caching, OpenAI automatic caching, vLLM hash-based Automatic Prefix Caching over PagedAttention blocks, and SGLang RadixAttention radix trees) evaluate token sequences sequentially starting from index 0. If a runtime framework injects dynamic context (e.g. `Current Time: 2026-11-26 11:53:00`, transient user IDs, or ephemeral request headers) at token index 0, the KV-cache engine treats the entire downstream prompt as a cache miss ($0\%$ CTR). 
 
 CacheAlign partitions the request:
 - **Aligned Prefix ($[0:m]$)**: Static system instructions and canonical tool schemas are locked at the beginning of the context window.

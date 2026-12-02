@@ -6,15 +6,15 @@
 eval_concurrent_agent_swarm.py — Multi-Agent Swarm KV-Cache Concurrency Simulation.
 
 Simulates a 5-agent parallel ReAct swarm (Orchestrator, Researcher, Coder, Reviewer, Verifier)
-hitting a simulated vLLM PagedAttention KV-Cache inference endpoint.
+hitting a synthetic prefix-sharing block simulator (modeling sequential block matching across
+16-token pages; note SGLang RadixAttention uses a radix tree whereas vLLM APC uses block hashes).
 
-Demonstrates:
+Demonstrates (in local deterministic simulation):
   1. Unaligned Baseline: Prefix divergence due to tool shuffling and volatile headers
-     forces 5 independent KV-cache allocation trees in GPU memory (0% page sharing, high VRAM).
+     forces 5 independent KV-cache block sequences in memory (0% simulated page sharing).
   2. CacheAlign Aligned: Common prefix canonicalization locks the shared 3,200-token root,
-     achieving ~85% simulated prefix sharing, ~56% simulated GPU VRAM reduction,
-     and ~3.9x simulated mean TTFT speedup for subagents (using uniform synthetic
-     latency draws coupled with PagedAttentionSimulator).
+     using uniform synthetic latency draws coupled with PagedAttentionSimulator.
+     Run via: `uv run python benchmarks/eval_concurrent_agent_swarm.py`.
 """
 
 from __future__ import annotations
@@ -147,7 +147,11 @@ def tokenize_approx(text: str) -> list[str]:
 
 
 class PagedAttentionSimulator:
-    """Simulates vLLM PagedAttention radix tree block table allocation."""
+    """Simulates sequential fixed-size KV block-hash prefix matching across requests.
+
+    Models block-aligned prefix reuse (like vLLM hash-based APC over 16-token blocks;
+    distinct from SGLang RadixAttention's explicit radix-tree structure).
+    """
 
     def __init__(self, page_size: int = PAGE_SIZE_TOKENS):
         self.page_size = page_size
@@ -160,14 +164,14 @@ class PagedAttentionSimulator:
 
     def ingest_token_stream(self, tokens: list[str]) -> tuple[int, int, float, float]:
         """
-        Ingests a token sequence into the PagedAttention radix tree.
+        Ingests a token sequence and simulates contiguous prefix block-hash hits.
         Returns: (total_blocks, new_blocks_allocated, shared_blocks, ttft_ms)
         """
         num_blocks = (len(tokens) + self.page_size - 1) // self.page_size
         new_blocks = 0
         shared_blocks = 0
 
-        # Radix tree prefix matching
+        # Sequential prefix matching across fixed-size KV blocks
         prefix_matched = True
         for b_idx in range(num_blocks):
             block_tokens = tokens[b_idx * self.page_size : (b_idx + 1) * self.page_size]
@@ -197,8 +201,8 @@ class PagedAttentionSimulator:
 def run_swarm_evaluation(output_dir: str = "benchmarks/results") -> dict[str, Any]:
     console.print(
         Panel.fit(
-            "[bold cyan]Candidate C15 / vLLM Multi-Agent Swarm Concurrency Benchmark[/bold cyan]\n"
-            "[white]Comparing KV-Cache PagedAttention Memory & Radix Tree Sharing across 5 Parallel Agents[/white]",
+            "[bold cyan]Multi-Agent Swarm Concurrency Simulation (KV Block-Hash Prefix Sharing)[/bold cyan]\n"
+            "[white]Comparing Simulated KV-Cache Block Reuse across 5 Parallel Agents[/white]",
             border_style="cyan",
         )
     )
@@ -297,7 +301,7 @@ def run_swarm_evaluation(output_dir: str = "benchmarks/results") -> dict[str, An
     # =========================================================================
     # COMPARATIVE SUMMARY TABLE
     # =========================================================================
-    table = Table(title="Multi-Agent Swarm Concurrency Matrix (vLLM PagedAttention Simulation)")
+    table = Table(title="Multi-Agent Swarm Concurrency Matrix (KV Block Prefix Simulation)")
     table.add_column("Subagent Role", style="bold white")
     table.add_column("Unaligned Blocks (New / Shared)", justify="center")
     table.add_column("Unaligned TTFT", justify="right", style="red")

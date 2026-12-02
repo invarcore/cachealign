@@ -20,7 +20,7 @@ In real-world multi-turn agent loops (LangGraph, CrewAI, AutoGen, custom ReAct),
 2. **JSON Schema Non-Determinism**: Python dictionaries serialized to JSON produce arbitrary key orderings across worker processes, breaking byte hashes.
 3. **Provider Syntax Fragmentation**: Manually placing Anthropic's 4 `cache_control` blocks at exact 1,024-token boundaries across dynamic conversational turns is tedious and brittle.
 
-As a result, most production agents operate with **less than 25% cache hit rates**.
+As a result, multi-turn agent loops frequently suffer degraded or `0%` warm prefix cache hit rates across turns.
 
 ---
 

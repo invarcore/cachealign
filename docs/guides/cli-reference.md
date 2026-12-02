@@ -9,7 +9,7 @@ CacheAlign includes a powerful CLI utility to lint prompts for cache-busting ant
 The CLI is included with the `cachealign` package:
 
 ```bash
-pip install cachealign
+pip install "git+https://github.com/invarcore/cachealign.git"
 cachealign --help
 ```
 
@@ -94,7 +94,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v3
-      - run: uv pip install cachealign
+      - run: uv pip install "git+https://github.com/invarcore/cachealign.git"
       - name: Lint Prompts
         run: |
           uv run cachealign lint prompts/agent_system_prompt.txt
