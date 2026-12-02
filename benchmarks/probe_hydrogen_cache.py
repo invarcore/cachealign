@@ -411,16 +411,45 @@ def run_probe(
                 if zero_when_present_pairs >= 3:
                     stop_reason = "cached_field_present_but_zero_across_3_pairs"
                     print(
-                        "[stop] cachedContentTokenCount present and 0 across 3 fresh-nonce pairs "
+                        "[stop] cachedContentTokenCount present and 0 across 3 consecutive fresh-nonce pairs "
                         f">= {min_interval_seconds}s apart. Stopping cleanly with $0 spend.",
                         file=sys.stderr,
                     )
                     break
+            else:
+                zero_when_present_pairs = 0
+
+    turn2_ctrs = [
+        r["turn_ctr"]
+        for r in records
+        if r.get("turn") == 2 and r.get("turn_ctr") is not None
+    ]
+    eval_prompt_sum = sum(
+        r["prompt_tokens"]
+        for r in records
+        if isinstance(r.get("prompt_tokens"), int)
+        and isinstance(r.get("cached_tokens"), int)
+    )
+    eval_cached_sum = sum(
+        r["cached_tokens"]
+        for r in records
+        if isinstance(r.get("prompt_tokens"), int)
+        and isinstance(r.get("cached_tokens"), int)
+    )
+    turn2_ctr_mean = (
+        round(sum(turn2_ctrs) / len(turn2_ctrs), 6) if turn2_ctrs else None
+    )
+    combined_ctr_all_turns = (
+        round(eval_cached_sum / eval_prompt_sum, 6) if eval_prompt_sum > 0 else None
+    )
 
     return {
         "model_id": bare_model,
         "model_meta": model_meta,
         "log_path": str(resolved_log),
+        "ctr_definition": "cached_prompt_tokens / total_prompt_tokens",
+        "turn2_ctr_mean": turn2_ctr_mean,
+        "combined_ctr_all_turns": combined_ctr_all_turns,
         "trials_requested": trials,
         "records_written": len(records),
         "zero_when_present_pairs": zero_when_present_pairs,
@@ -477,6 +506,9 @@ def main(argv: list[str] | None = None) -> int:
             {
                 "model_id": summary["model_id"],
                 "log_path": summary["log_path"],
+                "ctr_definition": summary["ctr_definition"],
+                "turn2_ctr_mean": summary["turn2_ctr_mean"],
+                "combined_ctr_all_turns": summary["combined_ctr_all_turns"],
                 "records_written": summary["records_written"],
                 "stop_reason": summary["stop_reason"],
             }

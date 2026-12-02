@@ -261,8 +261,47 @@ def test_run_probe_warm_hit_records_positive_ctr_and_paginated_fallback(tmp_path
     )
     assert summary["stop_reason"] == "completed_all_trials"
     assert summary["zero_when_present_pairs"] == 0
+    assert summary["ctr_definition"] == "cached_prompt_tokens / total_prompt_tokens"
+    assert summary["turn2_ctr_mean"] == pytest.approx(0.8)
+    assert summary["combined_ctr_all_turns"] == pytest.approx(7200 / 18000)
     lines = [json.loads(line) for line in log_path.read_text(encoding="utf-8").splitlines()]
     assert lines[1]["cached_tokens"] == 7200
     assert lines[1]["turn_ctr"] == pytest.approx(0.8)
     assert any("pageToken=page2" in c["url"] for c in calls)
+
+
+def test_run_probe_zero_counter_resets_after_cache_hit(tmp_path: Path):
+    """Scattered 0-hit turns do not falsely trigger the 3-consecutive-zero stop rule."""
+    log_path = tmp_path / "probe_reset.jsonl"
+    zero_turn = {
+        "modelVersion": "gemini-4-hydrogen-001",
+        "responseId": "r0",
+        "candidates": [{"finishReason": "STOP"}],
+        "usageMetadata": {"promptTokenCount": 9000, "cachedContentTokenCount": 0},
+    }
+    hit_turn = {
+        "modelVersion": "gemini-4-hydrogen-001",
+        "responseId": "r1",
+        "candidates": [{"finishReason": "STOP"}],
+        "usageMetadata": {"promptTokenCount": 9000, "cachedContentTokenCount": 7200},
+    }
+    responses = [
+        zero_turn, zero_turn,  # pair 0: 0
+        zero_turn, zero_turn,  # pair 1: 0 (consecutive=2)
+        zero_turn, hit_turn,   # pair 2: hit resets consecutive=0
+        zero_turn, zero_turn,  # pair 3: 0 (consecutive=1)
+    ]
+    fake_http, _ = _make_fake_http(responses)
+    summary = run_probe(
+        api_key="test-key",
+        trials=4,
+        min_interval_seconds=0.0,
+        turn_delay_seconds=0.0,
+        log_path=log_path,
+        http_fn=fake_http,
+        sleep_fn=lambda _: None,
+    )
+    assert summary["stop_reason"] == "completed_all_trials"
+    assert summary["zero_when_present_pairs"] == 1
+    assert summary["records_written"] == 8
 

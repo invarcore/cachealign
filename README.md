@@ -113,14 +113,14 @@ uv run python benchmarks/run_multirun_benchmark.py --backend live --live-provide
 
 Raw logs: [multirun_live_logs.jsonl](benchmarks/results/multirun_live_logs.jsonl) | Summary: [multirun_live_summary.json](benchmarks/results/multirun_live_summary.json).
 
-Because NIM prefix hits matched an identical `4,384`-token aligned prefix on `30 / 30` iterations, Turn-1, Turn-2, and 2-turn cumulative CTR have zero variance across iterations (`deterministic`; no confidence interval reported). Network-routed TTFT (`4,095.5–59,317.7 ms`) carries wide WAN queuing variance across all arms:
+Because NIM matched the identical `4,384`-token aligned Turn-2 prefix deterministically on `30 / 30` iterations (`std = 0` cached tokens; random per-iteration prefix salt varied input length `5,846–5,849` Direct / `5,848–5,851` LiteLLM, yielding Turn-2 CTR `74.95–74.99%` / mean `74.97%`), no wide error bar on cached token count applies; hosted network-routed TTFT (`4,095.5–59,317.7 ms`) carries wide WAN queuing variance across all arms:
 
 | Arm | Turn 1 CTR (Cold Seed) | Turn 2 CTR (Warm Turn) | 2-Turn Cumulative CTR | Turn 2 Cached / Input Tokens | Live Hosted p50 TTFT [Mean ± 95% Student's $t$ CI] |
 | :--- | :---: | :---: | :---: | :---: | :---: |
 | **Arm 1 (`raw_baseline`)** | `0.0%` (deterministic) | `0.0%` (deterministic) | `0.0%` (deterministic) | `0 / 5,825–5,828` | `10,807.6 ± 1,661.9 ms` (`5,024.7–27,625.5 ms`) |
 | **Arm 2 (`naive_provider`)** | `0.0%` (deterministic) | `0.0%` (deterministic) | `0.0%` (deterministic) | `0 / 5,824–5,827` | `13,290.1 ± 2,149.4 ms` (`6,721.1–32,785.1 ms`) |
-| **Arm 3a (`cachealign_direct`)** | `0.0%` (`0 / 5,812–5,815`, deterministic) | **`74.97%`** (deterministic) | **`37.59%`** (deterministic) | **`4,384 / 5,846–5,849`** | `11,945.6 ± 2,682.2 ms` (`5,714.5–36,611.5 ms`) |
-| **Arm 3b (`cachealign_litellm`)** | `0.0%` (`0 / 5,814–5,817`, deterministic) | **`74.94%`** (deterministic) | **`37.58%`** (deterministic) | **`4,384 / 5,848–5,851`** | `13,428.5 ± 4,122.2 ms` (`4,095.5–59,317.7 ms`) |
+| **Arm 3a (`cachealign_direct`)** | `0.0%` (`0 / 5,812–5,815`) | **`74.97%` mean** (`4,384` constant) | **`37.59%` mean** (`37.59–37.61%`) | **`4,384 / 5,846–5,849`** | `11,945.6 ± 2,682.2 ms` (`5,714.5–36,611.5 ms`) |
+| **Arm 3b (`cachealign_litellm`)** | `0.0%` (`0 / 5,814–5,817`) | **`74.94%` mean** (`4,384` constant) | **`37.58%` mean** (`37.57–37.59%`) | **`4,384 / 5,848–5,851`** | `13,428.5 ± 4,122.2 ms` (`4,095.5–59,317.7 ms`) |
 
 *Live Scope & Latency Caveat:* On a 2-turn probe where Turn 1 seeds the cache (`0.0%` cached) and Turn 2 hits the aligned prefix (`4,384 / ~5,848 = ~75.0%` Turn-2 CTR), 2-turn cumulative CTR is structurally bounded near half of the Turn-2 rate (`~37.6%`). Hosted WAN TTFT confidence intervals overlap across all 4 arms and reflect public-endpoint scheduling jitter rather than measured end-to-end latency savings. `rotating_rag` and `coding_loop` workloads remain below NIM's ~4K-token caching threshold, and multi-provider `N=30` runs across Anthropic/OpenAI/Gemini/OpenRouter remain pending API credits. Resume-safe execution with periodic checkpoints (`--resume --checkpoint-every 5`) is supported in `benchmarks/run_multirun_benchmark.py`.
 
