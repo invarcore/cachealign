@@ -46,7 +46,7 @@ $$\text{Cost} = 5 \times (10,000 / 1,000,000) \times \$3.00 = \$0.150$$
 
 $$\text{Net Savings} = \frac{\$0.150 - \$0.0495}{\$0.150} = \mathbf{67.0\% \text{ Cost Reduction}}$$
 
-> **The Break-Even Point**: A 5-minute cache pays for itself after just **two cache hits**. In an illustrative 10-turn agent session (assuming stable prefixes), modeled prefix read savings surpass **80%**.
+> **The Break-Even Point**: A 5-minute cache pays for itself after just **two cache hits** on cached prefix blocks. Session-wide savings depend on cached prefix fraction and conversation length (see our reproducible live `N=30` NVIDIA NIM benchmark in `README.md`, matching `4,384` constant Turn-2 cached tokens = `74.97%` mean Turn-2 / `37.59%` 2-turn CTR).
 
 ---
 

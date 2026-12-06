@@ -134,8 +134,23 @@ def send_probe_request(
 
 
 def parse_usage_fields(api_format: str, body: dict[str, Any]) -> dict[str, Any]:
-    usage = body.get("usage") or {}
     norm_format = _nfc(api_format).strip().lower()
+    if norm_format == "gemini":
+        meta = body.get("usageMetadata") or body.get("usage_metadata") or {}
+        if not meta and isinstance(body.get("usage"), dict):
+            meta = body["usage"]
+        c_read = meta.get("cachedContentTokenCount", meta.get("cached_content_token_count"))
+        c_write = meta.get("cacheCreationTokenCount")
+        prompt_toks = meta.get("promptTokenCount", meta.get("prompt_token_count", 0))
+        present = ("cachedContentTokenCount" in meta) or ("cached_content_token_count" in meta)
+        return {
+            "prompt_tokens": prompt_toks,
+            "cache_write_tokens": c_write,
+            "cache_read_tokens": c_read,
+            "usage_field_present": present,
+        }
+
+    usage = body.get("usage") or {}
     if norm_format == "anthropic":
         c_write = usage.get("cache_creation_input_tokens")
         c_read = usage.get("cache_read_input_tokens")
@@ -158,6 +173,38 @@ def parse_usage_fields(api_format: str, body: dict[str, Any]) -> dict[str, Any]:
             "cache_read_tokens": c_read,
             "usage_field_present": present,
         }
+
+
+def inspect_p4_usage_parity(api_format: str, body: dict[str, Any]) -> dict[str, Any]:
+    """Evaluate P4_USAGE_FIELD_PARITY compliance without coercing missing fields to zero."""
+    norm_format = _nfc(api_format).strip().lower()
+    parsed = parse_usage_fields(norm_format, body)
+    flags: list[str] = []
+
+    if not parsed["usage_field_present"]:
+        flags.append("P4_MISSING_CACHE_USAGE_FIELD")
+
+    if parsed["usage_field_present"] and parsed["cache_write_tokens"] is None:
+        flags.append("P4_WRITE_ACCOUNTING_OPAQUE")
+
+    usage_container = (
+        (body.get("usageMetadata") or body.get("usage_metadata") or body.get("usage") or {})
+        if norm_format == "gemini"
+        else (body.get("usage") or {})
+    )
+    if norm_format == "openai" and parsed["usage_field_present"] and "prompt_tokens_details" not in usage_container:
+        flags.append("P4_FLAT_GATEWAY_DIALECT")
+
+    return {
+        "api_format": norm_format,
+        "usage_field_present": parsed["usage_field_present"],
+        "prompt_tokens": parsed["prompt_tokens"],
+        "cache_read_tokens": parsed["cache_read_tokens"],
+        "cache_write_tokens": parsed["cache_write_tokens"],
+        "write_accounting_explicit": parsed["cache_write_tokens"] is not None,
+        "parity_flags": flags,
+        "p4_status": "PASS" if parsed["usage_field_present"] else "FAIL",
+    }
 
 
 def run_probe_sequence(
