@@ -89,6 +89,9 @@ def test_p4_preview_report_on_recorded_observatory_and_live_logs(capsys):
     md = format_markdown_report(report)
     assert "cache-observatory: P4 Usage-Field Parity Preview" in md
     assert "nvidia-nim-direct" in md
+    assert "Dated 9-Provider Cache Oracle Contract Matrix" in md
+    assert len(report["provider_oracle_matrix"]) == 9
+    assert all(row["compliant"] is True for row in report["provider_oracle_matrix"])
 
     rc = preview_main(
         [

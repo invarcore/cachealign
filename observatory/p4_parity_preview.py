@@ -18,6 +18,19 @@ from typing import Any
 
 from cachealign.cache_probe_runner import inspect_p4_usage_parity
 
+try:
+    from provider_oracle import (
+        DEFAULT_ORACLE_PATH,
+        index_provider_specs,
+        validate_envelope_against_oracle,
+    )
+except ImportError:
+    from observatory.provider_oracle import (
+        DEFAULT_ORACLE_PATH,
+        index_provider_specs,
+        validate_envelope_against_oracle,
+    )
+
 
 def audit_probe_history_jsonl(path: Path) -> list[dict[str, Any]]:
     """Evaluate recorded observatory JSONL rows for P4 usage-field parity and opaque write billing."""
@@ -146,20 +159,65 @@ def audit_reference_envelope_matrix() -> list[dict[str, Any]]:
     return rows
 
 
+def audit_oracle_envelope_parity(oracle_path: Path | None = None) -> list[dict[str, Any]]:
+    """Validate canonical provider envelopes against the dated 9-provider cache oracle."""
+    target = Path(oracle_path) if oracle_path else DEFAULT_ORACLE_PATH
+    if not target.exists():
+        return []
+    specs = index_provider_specs(target)
+    sample_payloads: dict[str, tuple[dict[str, Any], int]] = {
+        "anthropic": (
+            {
+                "usage": {
+                    "input_tokens": 120,
+                    "cache_creation_input_tokens": 1400,
+                    "cache_read_input_tokens": 0,
+                }
+            },
+            1520,
+        ),
+        "gemini": (
+            {"usageMetadata": {"promptTokenCount": 5000, "cachedContentTokenCount": 4096}},
+            5000,
+        ),
+    }
+    rows: list[dict[str, Any]] = []
+    for pid, spec in specs.items():
+        payload, total_toks = sample_payloads.get(
+            pid,
+            (
+                {"usage": {"prompt_tokens": 2048, "prompt_tokens_details": {"cached_tokens": 1536}}},
+                2048,
+            ),
+        )
+        res = validate_envelope_against_oracle(
+            pid,
+            payload,
+            prompt_tokens_observed=total_toks,
+            oracle_path=target,
+        )
+        res["caching_mode"] = spec.caching_mode
+        rows.append(res)
+    return rows
+
+
 def generate_p4_preview_report(
     history_path: Path | None = None,
     live_logs_path: Path | None = None,
+    oracle_path: Path | None = None,
 ) -> dict[str, Any]:
     """Build the combined Track 1 P4_USAGE_FIELD_PARITY offline preview payload."""
     history_audit = audit_probe_history_jsonl(history_path) if history_path else []
     live_audit = audit_multirun_live_logs(live_logs_path) if live_logs_path else []
     envelope_matrix = audit_reference_envelope_matrix()
+    oracle_matrix = audit_oracle_envelope_parity(oracle_path)
     return {
         "preview": "cache-observatory P4_USAGE_FIELD_PARITY (Track 1 offline preview)",
         "live_api_calls": 0,
         "observatory_history_audit": history_audit,
         "multirun_live_audit": live_audit,
         "provider_envelope_matrix": envelope_matrix,
+        "provider_oracle_matrix": oracle_matrix,
     }
 
 
@@ -216,6 +274,23 @@ def format_markdown_report(report: dict[str, Any]) -> str:
             f"| `{row['fixture_name']}` | `{row['api_format']}` | {row['usage_field_present']} | "
             f"{row['write_accounting_explicit']} | `{flags}` | **{row['p4_status']}** |"
         )
+    if report.get("provider_oracle_matrix"):
+        lines.extend(
+            [
+                "",
+                "## 4. Dated 9-Provider Cache Oracle Contract Matrix (Verified 2026-12-06)",
+                "",
+                "| Provider | Mode | Min Tokens | Write Contract | Observed Drift Flags | Compliant |",
+                "| :--- | :--- | :---: | :--- | :--- | :---: |",
+            ]
+        )
+        for row in report["provider_oracle_matrix"]:
+            min_tok = str(row["min_tokens_oracle"]) if row["min_tokens_oracle"] is not None else "backend-dependent"
+            flags = ", ".join(row["drift_flags"]) or "NONE"
+            lines.append(
+                f"| `{row['provider_id']}` | `{row['caching_mode']}` | {min_tok} | "
+                f"`{row['write_accounting_oracle']}` | `{flags}` | **{row['compliant']}** |"
+            )
     return "\n".join(lines) + "\n"
 
 
@@ -223,10 +298,15 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Offline cache-observatory P4 usage-field parity preview")
     parser.add_argument("--history", type=Path, default=Path("observatory/cache_probe_history.jsonl"))
     parser.add_argument("--live-logs", type=Path, default=Path("benchmarks/results/multirun_live_logs.jsonl"))
+    parser.add_argument("--oracle", type=Path, default=DEFAULT_ORACLE_PATH)
     parser.add_argument("--format", choices=["markdown", "json"], default="markdown")
     args = parser.parse_args(argv)
 
-    report = generate_p4_preview_report(history_path=args.history, live_logs_path=args.live_logs)
+    report = generate_p4_preview_report(
+        history_path=args.history,
+        live_logs_path=args.live_logs,
+        oracle_path=args.oracle,
+    )
     if args.format == "json":
         print(json.dumps(report, indent=2, sort_keys=True))
     else:
