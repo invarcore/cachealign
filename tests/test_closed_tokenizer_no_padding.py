@@ -166,8 +166,25 @@ def test_wrap_client_closed_tokenizer_guarantee():
     assert len(sent_system[0]["text"].encode("utf-8")) == len(static_system.encode("utf-8"))
 
 
-def test_observatory_helpers_and_skip_logic(tmp_path: Path):
+def test_observatory_helpers_and_skip_logic(tmp_path: Path, monkeypatch):
     """Verify observatory skips unconfigured providers cleanly with exit code 0."""
+    monkeypatch.setenv("CACHEALIGN_DISABLE_DOTENV", "1")
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))
+    monkeypatch.setenv("HOME", str(tmp_path))
+    for name in (
+        "ANTHROPIC_API_KEY",
+        "OPENAI_API_KEY",
+        "AWS_BEARER_TOKEN_BEDROCK",
+        "BEDROCK_API_KEY",
+        "NVIDIA_API_KEY",
+        "NVIDIA_NIM_API_KEY",
+        "GEMINI_API_KEY",
+        "GOOGLE_API_KEY",
+        "GROQ_API_KEY",
+        "OPENROUTER_API_KEY",
+    ):
+        monkeypatch.delenv(name, raising=False)
+
     # Test resolve_api_key
     assert resolve_api_key(["NON_EXISTENT_KEY_12345"]) is None
 
@@ -179,6 +196,7 @@ def test_observatory_helpers_and_skip_logic(tmp_path: Path):
     )
     # Should cleanly skip without error
     assert isinstance(observations, list)
+    assert observations == []
 
     # Test main CLI entrypoint returns 0
     rc = observatory_main(["--mode", "daily-smoke", "--output-jsonl", str(test_jsonl)])

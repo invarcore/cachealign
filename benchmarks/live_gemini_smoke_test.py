@@ -8,7 +8,6 @@ Usage:
 """
 
 import argparse
-import os
 import sys
 import time
 
@@ -38,7 +37,9 @@ def generate_large_system_policy(min_tokens: int = 1200) -> str:
 
 
 def run_live_smoke_test(use_pro: bool = False, model_override: str | None = None):
-    api_key = os.environ.get("GEMINI_API_KEY") or os.environ.get("GOOGLE_API_KEY")
+    from cachealign.env import resolve_env_value
+
+    api_key = resolve_env_value("GEMINI_API_KEY", "GOOGLE_API_KEY")
     if not api_key:
         print("\n" + "=" * 70)
         print("❌ GEMINI_API_KEY is not set.")

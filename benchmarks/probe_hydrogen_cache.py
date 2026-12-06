@@ -35,7 +35,6 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
-import os
 import sys
 import time
 import urllib.error
@@ -46,6 +45,12 @@ from collections.abc import Callable
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
+
+_SRC_DIR = Path(__file__).resolve().parents[1] / "src"
+if _SRC_DIR.is_dir() and str(_SRC_DIR) not in sys.path:
+    sys.path.insert(0, str(_SRC_DIR))
+
+from cachealign.env import resolve_env_value  # noqa: E402
 
 DEFAULT_BASE_URL = "https://generativelanguage.googleapis.com/v1beta"
 DEFAULT_MODEL_ID = "gemini-4-hydrogen"
@@ -169,8 +174,7 @@ def verify_target_model(
     try:
         _, meta, _ = http_fn(direct_url, api_key, method="GET", payload=None)
         print(
-            f"[model-check] name={meta.get('name')} "
-            f"inputTokenLimit={meta.get('inputTokenLimit')}"
+            f"[model-check] name={meta.get('name')} inputTokenLimit={meta.get('inputTokenLimit')}"
         )
         return meta
     except urllib.error.HTTPError as exc:
@@ -321,9 +325,7 @@ def run_probe(
                 thinking_level=thinking_level,
             )
             try:
-                status, body, latency_ms = http_fn(
-                    gen_url, api_key, method="POST", payload=payload
-                )
+                status, body, latency_ms = http_fn(gen_url, api_key, method="POST", payload=payload)
             except urllib.error.HTTPError as exc:
                 err_body = exc.read().decode("utf-8", errors="replace")
                 print(
@@ -420,25 +422,19 @@ def run_probe(
                 zero_when_present_pairs = 0
 
     turn2_ctrs = [
-        r["turn_ctr"]
-        for r in records
-        if r.get("turn") == 2 and r.get("turn_ctr") is not None
+        r["turn_ctr"] for r in records if r.get("turn") == 2 and r.get("turn_ctr") is not None
     ]
     eval_prompt_sum = sum(
         r["prompt_tokens"]
         for r in records
-        if isinstance(r.get("prompt_tokens"), int)
-        and isinstance(r.get("cached_tokens"), int)
+        if isinstance(r.get("prompt_tokens"), int) and isinstance(r.get("cached_tokens"), int)
     )
     eval_cached_sum = sum(
         r["cached_tokens"]
         for r in records
-        if isinstance(r.get("prompt_tokens"), int)
-        and isinstance(r.get("cached_tokens"), int)
+        if isinstance(r.get("prompt_tokens"), int) and isinstance(r.get("cached_tokens"), int)
     )
-    turn2_ctr_mean = (
-        round(sum(turn2_ctrs) / len(turn2_ctrs), 6) if turn2_ctrs else None
-    )
+    turn2_ctr_mean = round(sum(turn2_ctrs) / len(turn2_ctrs), 6) if turn2_ctrs else None
     combined_ctr_all_turns = (
         round(eval_cached_sum / eval_prompt_sum, 6) if eval_prompt_sum > 0 else None
     )
@@ -476,7 +472,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--log-path", type=Path, default=None)
     args = parser.parse_args(argv)
 
-    api_key = os.environ.get("GEMINI_API_KEY", "").strip()
+    api_key = resolve_env_value("GEMINI_API_KEY") or ""
     if not api_key:
         print(
             "[blocked] GEMINI_API_KEY environment variable is not set. "

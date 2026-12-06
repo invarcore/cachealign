@@ -14,7 +14,6 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
-import os
 import time
 import unicodedata
 import urllib.error
@@ -22,6 +21,8 @@ import urllib.request
 from collections.abc import Callable
 from dataclasses import asdict, dataclass
 from typing import Any
+
+from cachealign.env import resolve_env_value
 
 
 def _nfc(val: str) -> str:
@@ -47,7 +48,7 @@ def build_aligned_prefix(target_tokens: int = 1200, salt: str | None = None) -> 
 class ProbeObservation:
     timestamp: str
     route_name: str
-    api_format: str  # "openai" | "anthropic"
+    api_format: str  # "openai" | "anthropic" | "gemini"
     model: str
     probe_phase: str  # "cold_seed" | "warm_10s" | "affinity_2" | "affinity_3" | "ttl_boundary"
     delay_seconds: float
@@ -95,6 +96,14 @@ def send_probe_request(
                 }
             ],
             "messages": [{"role": "user", "content": "Reply with OK only."}],
+        }
+    elif norm_format == "gemini":
+        url = f"{base_url.rstrip('/')}/v1beta/models/{model}:generateContent"
+        headers["x-goog-api-key"] = api_key.strip()
+        payload = {
+            "systemInstruction": {"parts": [{"text": prefix_text}]},
+            "contents": [{"role": "user", "parts": [{"text": "Reply with OK only."}]}],
+            "generationConfig": {"maxOutputTokens": 16, "temperature": 0},
         }
     else:
         url = f"{base_url.rstrip('/')}/v1/chat/completions"
@@ -192,7 +201,11 @@ def inspect_p4_usage_parity(api_format: str, body: dict[str, Any]) -> dict[str, 
         if norm_format == "gemini"
         else (body.get("usage") or {})
     )
-    if norm_format == "openai" and parsed["usage_field_present"] and "prompt_tokens_details" not in usage_container:
+    if (
+        norm_format == "openai"
+        and parsed["usage_field_present"]
+        and "prompt_tokens_details" not in usage_container
+    ):
         flags.append("P4_FLAT_GATEWAY_DIALECT")
 
     return {
@@ -303,7 +316,10 @@ def main(argv: list[str] | None = None) -> None:
         "--base-url", default="https://api.openai.com", help="Provider or gateway base URL"
     )
     parser.add_argument(
-        "--api-format", choices=["openai", "anthropic"], default="openai", help="API format"
+        "--api-format",
+        choices=["openai", "anthropic", "gemini"],
+        default="openai",
+        help="API format",
     )
     parser.add_argument("--model", default="gpt-5.6", help="Target model identifier")
     parser.add_argument(
@@ -333,14 +349,16 @@ def main(argv: list[str] | None = None) -> None:
     )
     args = parser.parse_args(argv)
 
-    api_key = (
-        args.api_key
-        or os.environ.get("LLM_API_KEY")
-        or os.environ.get("NVIDIA_NIM_API_KEY")
-        or os.environ.get("OPENROUTER_API_KEY")
-        or os.environ.get("OPENAI_API_KEY")
-        or os.environ.get("ANTHROPIC_API_KEY")
-        or ""
+    api_key = resolve_env_value(
+        "LLM_API_KEY",
+        "NVIDIA_NIM_API_KEY",
+        "NVIDIA_API_KEY",
+        "GEMINI_API_KEY",
+        "OPENROUTER_API_KEY",
+        "GROQ_API_KEY",
+        "OPENAI_API_KEY",
+        "ANTHROPIC_API_KEY",
+        explicit=args.api_key,
     )
     if not api_key or not api_key.strip():
         raise SystemExit(

@@ -5,7 +5,6 @@ Allows testing CacheAlign end-to-end without paid subscriptions or heavy local L
 
 import argparse
 import json
-import os
 import sys
 import time
 import urllib.request
@@ -13,6 +12,7 @@ import urllib.request
 from openai import OpenAI
 
 from cachealign import CacheAlignConfig, wrap
+from cachealign.env import resolve_env_value
 
 sys.stdout.reconfigure(encoding="utf-8")
 
@@ -62,7 +62,7 @@ def run_smoke_test(mode="local", base_url=None, api_key=None, model=None):
         candidate_models = [model or "gpt-4o"]
         print(f"Connecting to Local Simulator: {base_url}")
     elif mode == "openrouter":
-        api_key = api_key or os.environ.get("OPENROUTER_API_KEY")
+        api_key = resolve_env_value("OPENROUTER_API_KEY", explicit=api_key)
         if not api_key:
             print("❌ OPENROUTER_API_KEY is not set.")
             print("Get a free key in 30 seconds (no credit card): https://openrouter.ai/keys")
@@ -75,14 +75,14 @@ def run_smoke_test(mode="local", base_url=None, api_key=None, model=None):
             candidate_models = fetch_active_openrouter_free_models()
             print(f"   Found {len(candidate_models)} candidates. Primary: {candidate_models[0]}")
     elif mode == "groq":
-        api_key = api_key or os.environ.get("GROQ_API_KEY")
+        api_key = resolve_env_value("GROQ_API_KEY", explicit=api_key)
         if not api_key:
             print("❌ GROQ_API_KEY is not set.")
             return
         base_url = "https://api.groq.com/openai/v1"
         candidate_models = [model or "llama-3.3-70b-versatile"]
     elif mode == "opencode":
-        api_key = api_key or os.environ.get("OPENCODE_API_KEY")
+        api_key = resolve_env_value("OPENCODE_API_KEY", explicit=api_key)
         if not api_key:
             print("❌ OPENCODE_API_KEY is not set. Sign in at https://opencode.ai/auth")
             return

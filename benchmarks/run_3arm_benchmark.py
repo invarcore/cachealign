@@ -25,7 +25,6 @@ import argparse
 import copy
 import hashlib
 import json
-import os
 import random
 import time
 from dataclasses import asdict, dataclass
@@ -644,56 +643,14 @@ def run_benchmark(
     )
 
     if backend == "live":
-        key = api_key
-        prov = live_provider
+        from cachealign.env import resolve_provider_api_key
 
-        if not key:
-            if prov in ("nvidia", "nvidia_nim"):
-                key = os.getenv("NVIDIA_NIM_API_KEY") or os.getenv("NVIDIA_API_KEY")
-                if not key:
-                    env_fcc = os.path.expanduser("~/.fcc/.env")
-                    if os.path.exists(env_fcc):
-                        with open(env_fcc, encoding="utf-8") as f:
-                            for line in f:
-                                if line.startswith("NVIDIA_NIM_API_KEY="):
-                                    key = line.strip().split("=", 1)[1].strip("\"'")
-                                    break
-            elif prov == "openrouter":
-                key = os.getenv("OPENROUTER_API_KEY")
-            elif prov == "anthropic":
-                key = os.getenv("ANTHROPIC_API_KEY")
-            else:
-                if os.getenv("NVIDIA_NIM_API_KEY") or os.getenv("NVIDIA_API_KEY"):
-                    key = os.getenv("NVIDIA_NIM_API_KEY") or os.getenv("NVIDIA_API_KEY")
-                    prov = "nvidia_nim"
-                elif os.path.exists(os.path.expanduser("~/.fcc/.env")):
-                    env_fcc = os.path.expanduser("~/.fcc/.env")
-                    with open(env_fcc, encoding="utf-8") as f:
-                        for line in f:
-                            if line.startswith("NVIDIA_NIM_API_KEY="):
-                                key = line.strip().split("=", 1)[1].strip("\"'")
-                                prov = "nvidia_nim"
-                                break
-                if not key and os.getenv("OPENROUTER_API_KEY"):
-                    key = os.getenv("OPENROUTER_API_KEY")
-                    prov = "openrouter"
-                elif not key and os.getenv("ANTHROPIC_API_KEY"):
-                    key = os.getenv("ANTHROPIC_API_KEY")
-                    prov = "anthropic"
-
-        if not key:
+        prov, key = resolve_provider_api_key(live_provider, explicit=api_key)
+        if not key or not prov:
             raise ValueError(
                 "Live backend execution requires NVIDIA_NIM_API_KEY, OPENROUTER_API_KEY, or ANTHROPIC_API_KEY environment variable. "
                 "Set either variable in your environment, pass --api-key <key>, or run with '--backend simulation' (default)."
             )
-
-        if not prov:
-            if key and key.startswith("nvapi-"):
-                prov = "nvidia_nim"
-            elif key and "sk-or-" in key:
-                prov = "openrouter"
-            else:
-                prov = "anthropic"
 
         console.print(f"[bold magenta]▶ Live Provider Selected: [{prov.upper()}][/bold magenta]")
         executor = HardenedLiveExecutor(api_key=key, provider=prov, model=model)

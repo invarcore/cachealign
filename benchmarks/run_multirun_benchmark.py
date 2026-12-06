@@ -26,7 +26,6 @@ import argparse
 import hashlib
 import json
 import math
-import os
 import sys
 import time
 import urllib.error
@@ -698,27 +697,16 @@ def run_multirun_benchmark(
 
     live_executor: HardenedLiveExecutor | None = None
     if backend == "live":
-        prov = (
+        from cachealign.env import resolve_provider_api_key
+
+        requested_prov = (
             live_provider or (None if provider_key == "all" else provider_key) or "nvidia_nim"
-        ).lower()
-        key = api_key
-        if not key:
-            if prov in ("nvidia", "nvidia_nim"):
-                key = os.getenv("NVIDIA_NIM_API_KEY") or os.getenv("NVIDIA_API_KEY")
-                if not key:
-                    env_fcc = os.path.expanduser("~/.fcc/.env")
-                    if os.path.exists(env_fcc):
-                        with open(env_fcc, encoding="utf-8") as f:
-                            for line in f:
-                                if line.startswith("NVIDIA_NIM_API_KEY="):
-                                    key = line.strip().split("=", 1)[1].strip("\"'")
-                                    break
-            elif prov == "openrouter":
-                key = os.getenv("OPENROUTER_API_KEY")
-            elif prov == "anthropic":
-                key = os.getenv("ANTHROPIC_API_KEY")
-        if not key:
-            raise ValueError(f"Live multi-run execution requires an API key for provider '{prov}'.")
+        )
+        prov, key = resolve_provider_api_key(requested_prov, explicit=api_key)
+        if not prov or not key:
+            raise ValueError(
+                f"Live multi-run execution requires an API key for provider '{requested_prov}'."
+            )
         live_executor = HardenedLiveExecutor(api_key=key, provider=prov, model=model)
         if prov == "openrouter" and not str(live_executor.model).endswith(":free"):
             remaining_usd = check_openrouter_credits(key)

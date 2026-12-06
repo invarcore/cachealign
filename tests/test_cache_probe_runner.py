@@ -303,8 +303,21 @@ def test_main_cli_execution_daily_smoke(tmp_path, monkeypatch):
     assert lines[1]["probe_phase"] == "warm_10s"
 
 
-def test_main_cli_missing_api_key(monkeypatch):
-    monkeypatch.delenv("LLM_API_KEY", raising=False)
+def test_main_cli_missing_api_key(monkeypatch, tmp_path):
+    monkeypatch.setenv("CACHEALIGN_DISABLE_DOTENV", "1")
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))
+    monkeypatch.setenv("HOME", str(tmp_path))
+    for name in (
+        "LLM_API_KEY",
+        "NVIDIA_NIM_API_KEY",
+        "NVIDIA_API_KEY",
+        "GEMINI_API_KEY",
+        "OPENROUTER_API_KEY",
+        "GROQ_API_KEY",
+        "OPENAI_API_KEY",
+        "ANTHROPIC_API_KEY",
+    ):
+        monkeypatch.delenv(name, raising=False)
     with pytest.raises(SystemExit, match="Error: set LLM_API_KEY"):
         main([])
 

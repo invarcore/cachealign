@@ -22,6 +22,7 @@ from pathlib import Path
 from typing import Any
 
 from cachealign.cache_probe_runner import ProbeObservation, run_probe_sequence
+from cachealign.env import resolve_env_value
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
 logger = logging.getLogger("cache_observatory")
@@ -71,15 +72,41 @@ PROVIDER_MATRIX = [
         "model": "nvidia/nemotron-3-ultra-550b-a55b",
         "tokens": 1500,
     },
+    {
+        "provider_id": "gemini",
+        "route_name": "gemini-free-tier",
+        "api_key_envs": ["GEMINI_API_KEY", "GOOGLE_API_KEY"],
+        "base_url_env": "GEMINI_BASE_URL",
+        "default_base_url": "https://generativelanguage.googleapis.com",
+        "api_format": "gemini",
+        "model": "gemini-4-hydrogen",
+        "tokens": 5000,
+    },
+    {
+        "provider_id": "groq",
+        "route_name": "groq-direct",
+        "api_key_envs": ["GROQ_API_KEY"],
+        "base_url_env": "GROQ_BASE_URL",
+        "default_base_url": "https://api.groq.com/openai",
+        "api_format": "openai",
+        "model": "openai/gpt-oss-20b",
+        "tokens": 1200,
+    },
+    {
+        "provider_id": "openrouter_free",
+        "route_name": "openrouter-free",
+        "api_key_envs": ["OPENROUTER_API_KEY"],
+        "base_url_env": "OPENROUTER_BASE_URL",
+        "default_base_url": "https://openrouter.ai/api",
+        "api_format": "openai",
+        "model": "openrouter/free",
+        "tokens": 1500,
+    },
 ]
 
 
 def resolve_api_key(env_names: list[str]) -> str | None:
-    for name in env_names:
-        val = os.environ.get(name)
-        if val and val.strip():
-            return val.strip()
-    return None
+    return resolve_env_value(*env_names)
 
 
 def run_provider_smoke_probes(
@@ -170,7 +197,10 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--provider",
         default=None,
-        help="Optional single provider to evaluate (anthropic, openai, bedrock, nvidia_nim)",
+        help=(
+            "Optional single provider to evaluate "
+            "(anthropic, openai, bedrock, nvidia_nim, gemini, groq, openrouter_free)"
+        ),
     )
     args = parser.parse_args(argv)
 

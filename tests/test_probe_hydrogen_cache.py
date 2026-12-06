@@ -123,7 +123,10 @@ def test_run_probe_absent_field_stops_immediately_without_zero_coercion(tmp_path
     assert lines[1]["turn_ctr"] is None
     assert lines[0]["run_id"] == lines[1]["run_id"]
     post_calls = [c for c in calls if c["method"] == "POST"]
-    assert post_calls[0]["payload"]["systemInstruction"] == post_calls[1]["payload"]["systemInstruction"]
+    assert (
+        post_calls[0]["payload"]["systemInstruction"]
+        == post_calls[1]["payload"]["systemInstruction"]
+    )
 
 
 def test_run_probe_present_zero_across_3_pairs_fresh_nonces_and_append(tmp_path: Path):
@@ -166,7 +169,9 @@ def test_run_probe_present_zero_across_3_pairs_fresh_nonces_and_append(tmp_path:
     assert run_ids[0] == run_ids[1]
     assert run_ids[2] == run_ids[3]
     assert run_ids[4] == run_ids[5]
-    assert all(rec["cached_field_present"] is True and rec["cached_tokens"] == 0 for rec in lines[1:])
+    assert all(
+        rec["cached_field_present"] is True and rec["cached_tokens"] == 0 for rec in lines[1:]
+    )
 
 
 def test_run_probe_aborts_below_4096_floor(tmp_path: Path):
@@ -216,10 +221,17 @@ def test_run_probe_http_400_thinking_config_never_silently_dropped(tmp_path: Pat
     assert summary["stop_reason"] == "http_error_400"
     post_calls = [c for c in calls if c["method"] == "POST"]
     assert len(post_calls) == 1
-    assert post_calls[0]["payload"]["generationConfig"]["thinkingConfig"] == {"thinkingLevel": "XHIGH"}
+    assert post_calls[0]["payload"]["generationConfig"]["thinkingConfig"] == {
+        "thinkingLevel": "XHIGH"
+    }
 
 
-def test_main_exits_cleanly_without_api_key(monkeypatch: pytest.MonkeyPatch, capsys):
+def test_main_exits_cleanly_without_api_key(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys
+):
+    monkeypatch.setenv("CACHEALIGN_DISABLE_DOTENV", "1")
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))
+    monkeypatch.setenv("HOME", str(tmp_path))
     monkeypatch.delenv("GEMINI_API_KEY", raising=False)
     rc = main([])
     assert rc == 2
@@ -286,10 +298,14 @@ def test_run_probe_zero_counter_resets_after_cache_hit(tmp_path: Path):
         "usageMetadata": {"promptTokenCount": 9000, "cachedContentTokenCount": 7200},
     }
     responses = [
-        zero_turn, zero_turn,  # pair 0: 0
-        zero_turn, zero_turn,  # pair 1: 0 (consecutive=2)
-        zero_turn, hit_turn,   # pair 2: hit resets consecutive=0
-        zero_turn, zero_turn,  # pair 3: 0 (consecutive=1)
+        zero_turn,
+        zero_turn,  # pair 0: 0
+        zero_turn,
+        zero_turn,  # pair 1: 0 (consecutive=2)
+        zero_turn,
+        hit_turn,  # pair 2: hit resets consecutive=0
+        zero_turn,
+        zero_turn,  # pair 3: 0 (consecutive=1)
     ]
     fake_http, _ = _make_fake_http(responses)
     summary = run_probe(
@@ -304,4 +320,3 @@ def test_run_probe_zero_counter_resets_after_cache_hit(tmp_path: Path):
     assert summary["stop_reason"] == "completed_all_trials"
     assert summary["zero_when_present_pairs"] == 1
     assert summary["records_written"] == 8
-
