@@ -303,6 +303,34 @@ def test_main_cli_execution_daily_smoke(tmp_path, monkeypatch):
     assert lines[1]["probe_phase"] == "warm_10s"
 
 
+def test_run_probe_sequence_marks_http_error_without_false_cache_fail():
+    def mock_http_401(**_kwargs):
+        return {"status": 401, "latency_ms": 10.0, "body": {"error": "invalid_api_key"}}
+
+    obs = run_probe_sequence(
+        route_name="err-route",
+        base_url="https://api.groq.com/openai",
+        api_key="bad-key",
+        api_format="openai",
+        model="openai/gpt-oss-120b",
+        mode="daily-smoke",
+        send_fn=mock_http_401,
+        sleep_fn=lambda _: None,
+    )
+    assert len(obs) == 2
+    assert all(o.invariants_failed == ["HTTP_ERROR_401"] for o in obs)
+
+
+def test_main_cli_host_key_resolution():
+    from cachealign.cache_probe_runner import _candidate_key_envs
+
+    assert _candidate_key_envs("https://api.groq.com/openai", "openai")[1] == "GROQ_API_KEY"
+    assert _candidate_key_envs("https://openrouter.ai/api", "openai")[1] == "OPENROUTER_API_KEY"
+    assert (
+        _candidate_key_envs("https://integrate.api.nvidia.com", "openai")[1] == "NVIDIA_NIM_API_KEY"
+    )
+
+
 def test_main_cli_missing_api_key(monkeypatch, tmp_path):
     monkeypatch.setenv("CACHEALIGN_DISABLE_DOTENV", "1")
     monkeypatch.setenv("USERPROFILE", str(tmp_path))

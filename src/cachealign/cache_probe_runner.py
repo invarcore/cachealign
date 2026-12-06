@@ -220,6 +220,49 @@ def inspect_p4_usage_parity(api_format: str, body: dict[str, Any]) -> dict[str, 
     }
 
 
+def _candidate_key_envs(
+    base_url: str, api_format: str, explicit_env: str | None = None
+) -> tuple[str, ...]:
+    """Select ordered credential variable names matching the target provider host."""
+    names: list[str] = []
+    if explicit_env and explicit_env.strip():
+        names.append(explicit_env.strip())
+    names.append("LLM_API_KEY")
+    host = base_url.lower()
+    host_map = (
+        ("groq.com", ("GROQ_API_KEY",)),
+        ("openrouter.ai", ("OPENROUTER_API_KEY",)),
+        ("nvidia.com", ("NVIDIA_NIM_API_KEY", "NVIDIA_API_KEY")),
+        ("googleapis.com", ("GEMINI_API_KEY", "GOOGLE_API_KEY")),
+        ("anthropic.com", ("ANTHROPIC_API_KEY",)),
+        ("openai.com", ("OPENAI_API_KEY",)),
+    )
+    matched = False
+    for fragment, env_names in host_map:
+        if fragment in host:
+            names.extend(env_names)
+            matched = True
+            break
+    if not matched:
+        format_defaults = {
+            "gemini": ("GEMINI_API_KEY", "GOOGLE_API_KEY"),
+            "anthropic": ("ANTHROPIC_API_KEY",),
+        }
+        names.extend(
+            format_defaults.get(
+                api_format.strip().lower(),
+                (
+                    "OPENAI_API_KEY",
+                    "NVIDIA_NIM_API_KEY",
+                    "NVIDIA_API_KEY",
+                    "OPENROUTER_API_KEY",
+                    "GROQ_API_KEY",
+                ),
+            )
+        )
+    return tuple(dict.fromkeys(names))
+
+
 def run_probe_sequence(
     route_name: str,
     base_url: str,
@@ -273,19 +316,23 @@ def run_probe_sequence(
             model=model,
             prefix_text=prefix_text,
         )
+        http_status = int(res.get("status", 0) or 0)
         parsed = parse_usage_fields(api_format, res.get("body", {}))
         failures: list[str] = []
-        if not parsed["usage_field_present"]:
-            failures.append("P4_MISSING_CACHE_USAGE_FIELD")
-        c_read = parsed["cache_read_tokens"] or 0
-        if phase_name == "cold_seed" and c_read > 0:
-            failures.append("P0_PREWARMED_COLD_SEED")
-        elif phase_name == "warm_10s" and c_read == 0:
-            failures.append("P1_ZERO_WARM_CACHE_ENGAGEMENT")
-        elif phase_name in ("affinity_2", "affinity_3") and c_read == 0:
-            failures.append("P5_ROUTE_AFFINITY_COLD_DROP")
-        elif phase_name == "ttl_boundary" and c_read == 0:
-            failures.append("P2_EARLY_TTL_EVICTION")
+        if not (200 <= http_status < 300):
+            failures.append(f"HTTP_ERROR_{http_status}")
+        else:
+            if not parsed["usage_field_present"]:
+                failures.append("P4_MISSING_CACHE_USAGE_FIELD")
+            c_read = parsed["cache_read_tokens"] or 0
+            if phase_name == "cold_seed" and c_read > 0:
+                failures.append("P0_PREWARMED_COLD_SEED")
+            elif phase_name == "warm_10s" and c_read == 0:
+                failures.append("P1_ZERO_WARM_CACHE_ENGAGEMENT")
+            elif phase_name in ("affinity_2", "affinity_3") and c_read == 0:
+                failures.append("P5_ROUTE_AFFINITY_COLD_DROP")
+            elif phase_name == "ttl_boundary" and c_read == 0:
+                failures.append("P2_EARLY_TTL_EVICTION")
 
         obs = ProbeObservation(
             timestamp=time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
@@ -345,19 +392,17 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument(
         "--api-key",
         default=None,
-        help="Explicit API key (defaults to LLM_API_KEY or NVIDIA_NIM_API_KEY)",
+        help="Explicit API key (defaults to host-matched env var or LLM_API_KEY)",
+    )
+    parser.add_argument(
+        "--api-key-env",
+        default=None,
+        help="Optional specific environment variable name holding the API key",
     )
     args = parser.parse_args(argv)
 
     api_key = resolve_env_value(
-        "LLM_API_KEY",
-        "NVIDIA_NIM_API_KEY",
-        "NVIDIA_API_KEY",
-        "GEMINI_API_KEY",
-        "OPENROUTER_API_KEY",
-        "GROQ_API_KEY",
-        "OPENAI_API_KEY",
-        "ANTHROPIC_API_KEY",
+        *_candidate_key_envs(args.base_url, args.api_format, args.api_key_env),
         explicit=args.api_key,
     )
     if not api_key or not api_key.strip():

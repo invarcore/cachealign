@@ -80,7 +80,11 @@ def run_smoke_test(mode="local", base_url=None, api_key=None, model=None):
             print("❌ GROQ_API_KEY is not set.")
             return
         base_url = "https://api.groq.com/openai/v1"
-        candidate_models = [model or "llama-3.3-70b-versatile"]
+        candidate_models = (
+            [model]
+            if model
+            else ["openai/gpt-oss-20b", "openai/gpt-oss-120b", "llama-3.3-70b-versatile"]
+        )
     elif mode == "opencode":
         api_key = resolve_env_value("OPENCODE_API_KEY", explicit=api_key)
         if not api_key:
