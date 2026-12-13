@@ -63,6 +63,12 @@ class CacheProbeEngine:
         self.api_key = api_key or os.getenv(f"{provider.upper()}_API_KEY")
         self.base_url = base_url
         self.live = live
+        if self.live:
+            raise NotImplementedError(
+                "CacheProbeEngine(live=True) offline simulation stub is disabled; "
+                "use 'cache-probe --base-url ...' or 'python -m cachealign.cache_probe_runner' "
+                "for live HTTP provider probing."
+            )
         self.config = CacheAlignConfig(min_token_threshold=1024)
 
         if self.provider == "anthropic":
@@ -473,7 +479,14 @@ def execute_probe_cli(
     mode: str = "full",
 ) -> int:
     """CLI execution entrypoint for cachealign probe."""
-    mode_str = f"{'LIVE' if live else 'HERMETIC SIMULATION'} [{mode.upper()}]"
+    if live:
+        console.print(
+            "[bold red]Error:[/bold red] 'cachealign probe --live' is disabled because the "
+            "offline simulation engine does not make HTTP requests. Use 'cache-probe --base-url ...' "
+            "and 'cachealign drift <jsonl>' for live telemetry."
+        )
+        return 2
+    mode_str = f"HERMETIC SIMULATION [{mode.upper()}]"
     console.print(
         "\n[bold cyan]════════════════════════════════════════════════════════════════════════════════[/bold cyan]"
     )

@@ -9,6 +9,7 @@ import json
 import os
 import subprocess
 import sys
+from dataclasses import asdict
 from pathlib import Path
 from urllib.parse import urlparse
 
@@ -299,7 +300,13 @@ def exec_command(
     "--fail-on-regression",
     is_flag=True,
     default=False,
-    help="Exit with code 1 if any P0-P5 or CTR regression is detected.",
+    help="Exit with code 1 if active regressions or unresolved single-run failures exist.",
+)
+@click.option(
+    "--fail-on-any-history",
+    is_flag=True,
+    default=False,
+    help="Exit with code 1 if any historical pairwise transition in the ledger regressed.",
 )
 def drift_command(
     ledger_jsonl: str,
@@ -309,16 +316,21 @@ def drift_command(
     ctr_drop_threshold: float,
     json_output: bool,
     fail_on_regression: bool,
+    fail_on_any_history: bool,
 ) -> None:
-    """Analyze append-only probe JSONL history for P0-P5 and CTR regressions."""
+    """Analyze hash-chained probe JSONL history for P0/P1/P2/P4/P5 and CTR drift."""
     from cachealign.telemetry.observatory import (
         HistoryLedger,
+        active_latest_regressions,
         detect_ledger_regressions,
         iter_all_regressions,
     )
 
     try:
         ledger = HistoryLedger(ledger_jsonl)
+        chain_status = ledger.verify_chain()
+        if baseline_jsonl is not None:
+            HistoryLedger(baseline_jsonl).verify_chain()
         runs = ledger.load_runs(route_name=route_name, model=model)
         reports = detect_ledger_regressions(
             ledger_jsonl,
@@ -330,21 +342,27 @@ def drift_command(
     except ValueError as exc:
         raise click.ClickException(str(exc)) from exc
 
-    findings = iter_all_regressions(reports)
+    all_findings = iter_all_regressions(reports)
+    active_findings = active_latest_regressions(runs, reports)
     if json_output:
         payload = {
             "ledger_file": str(ledger_jsonl),
-            "ledger_sha256": ledger.ledger_sha256(),
+            "ledger_sha256": chain_status["ledger_sha256"],
+            "chain_status": chain_status,
             "run_count": len(runs),
             "comparison_count": len(reports),
-            "regression_count": len(findings),
+            "regression_count": len(all_findings),
+            "active_issue_count": len(active_findings),
+            "active_issues": [asdict(f) for f in active_findings],
             "comparisons": [r.to_dict() for r in reports],
         }
         click.echo(json.dumps(payload, indent=2))
     else:
-        _render_drift_tables(runs, reports, ledger_sha256=ledger.ledger_sha256())
+        _render_drift_tables(runs, reports, ledger_sha256=chain_status["ledger_sha256"])
 
-    if fail_on_regression and findings:
+    if fail_on_any_history and all_findings:
+        sys.exit(1)
+    if fail_on_regression and active_findings:
         sys.exit(1)
 
 

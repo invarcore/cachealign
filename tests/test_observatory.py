@@ -189,7 +189,6 @@ def test_detect_all_p0_to_p5_and_ctr_regressions(tmp_path: Path):
         "P2_TTL_BOUNDARY_REGRESSION",
         "P4_USAGE_FIELD_REGRESSION",
         "P5_ROUTE_AFFINITY_REGRESSION",
-        "WARM_CTR_DROP",
     }
     assert reports[2].exit_code == 1
 
@@ -325,14 +324,288 @@ def test_runner_check_regression_and_cli_drift_command(tmp_path: Path, monkeypat
     assert json_res.exit_code == 0
     payload = json.loads(json_res.output)
     assert payload["run_count"] == 2
-    assert payload["regression_count"] == 3
+    assert payload["chain_status"]["valid"] is True
+    assert payload["regression_count"] == 1
+    assert payload["active_issue_count"] == 1
     reg_codes = {f["code"] for f in payload["comparisons"][0]["regressions"]}
-    assert reg_codes == {
-        "P4_USAGE_FIELD_REGRESSION",
-        "P1_WARM_ENGAGEMENT_REGRESSION",
-        "WARM_CTR_DROP",
-    }
+    assert reg_codes == {"P4_USAGE_FIELD_REGRESSION"}
 
     fail_res = cli_runner.invoke(cli, ["drift", str(ledger_path), "--fail-on-regression"])
     assert fail_res.exit_code == 1
     assert "P4_USAGE_FIELD_REGRESSION" in fail_res.output
+
+
+def test_hash_chain_tamper_outage_improvement_and_cold_seed_guards(tmp_path: Path, monkeypatch):
+    from cachealign.cache_probe_runner import parse_usage_fields, run_probe_sequence
+
+    # 1. JSON null cached_tokens must NOT satisfy P4
+    assert (
+        parse_usage_fields(
+            "openai",
+            {"usage": {"prompt_tokens": 100, "prompt_tokens_details": {"cached_tokens": None}}},
+        )["usage_field_present"]
+        is False
+    )
+
+    # 2. Failed cold_seed gates subsequent 2xx phases cleanly as NOT_EVALUABLE_NO_COLD_SEED
+    cold_fail_warm_ok = [
+        {"status": 503, "latency_ms": 12.0, "body": {}},
+        {
+            "status": 200,
+            "latency_ms": 15.0,
+            "body": {
+                "usage": {"prompt_tokens": 1000, "prompt_tokens_details": {"cached_tokens": 0}}
+            },
+        },
+    ]
+    obs_gated = run_probe_sequence(
+        route_name="gate-test",
+        base_url="https://api.openai.com",
+        api_key="test-key",
+        api_format="openai",
+        model="gpt-5.6",
+        mode="daily-smoke",
+        send_fn=MagicMock(side_effect=cold_fail_warm_ok),
+        sleep_fn=lambda _: None,
+    )
+    assert obs_gated[0].invariants_failed == ["HTTP_ERROR_503"]
+    assert obs_gated[1].invariants_failed == ["NOT_EVALUABLE_NO_COLD_SEED"]
+
+    # 3. Partial 429 + P1 FAIL degrading to total 503 outage must return REGRESSION, never IMPROVED
+    ledger = HistoryLedger(tmp_path / "chained.jsonl")
+    run_partial = [
+        _make_obs(
+            phase="cold_seed",
+            cache_read_tokens=0,
+            prefix_sha256="p1",
+            timestamp="2026-12-13T01:00:00Z",
+        ),
+        _make_obs(
+            phase="warm_10s",
+            cache_read_tokens=0,
+            invariants_failed=["P1_ZERO_WARM_CACHE_ENGAGEMENT"],
+            prefix_sha256="p1",
+            timestamp="2026-12-13T01:00:10Z",
+        ),
+        _make_obs(
+            phase="affinity_2",
+            status=429,
+            cache_read_tokens=None,
+            usage_field_present=False,
+            invariants_failed=["HTTP_ERROR_429"],
+            prefix_sha256="p1",
+            timestamp="2026-12-13T01:00:12Z",
+        ),
+    ]
+    run_outage = [
+        _make_obs(
+            phase="cold_seed",
+            status=503,
+            cache_read_tokens=None,
+            usage_field_present=False,
+            invariants_failed=["HTTP_ERROR_503"],
+            prefix_sha256="p2",
+            timestamp="2026-12-13T02:00:00Z",
+        )
+    ]
+    ledger.append_observations(run_partial, run_id="r-part")
+    ledger.append_observations(run_outage, run_id="r-out")
+    rep = detect_ledger_regressions(ledger.path, verify_chain=True)[0]
+    assert rep.status == "REGRESSION"
+    assert [f.code for f in rep.regressions] == ["HTTP_AVAILABILITY_REGRESSION"]
+    assert rep.recoveries == ()
+
+    # 4. Mid-file mutation triggers explicit ValueError in verify_chain() and drift CLI
+    assert ledger.verify_chain()["valid"] is True
+    raw_lines = ledger.path.read_text(encoding="utf-8").splitlines()
+    tampered_row = json.loads(raw_lines[0])
+    tampered_row["prompt_tokens"] = 99999
+    raw_lines[0] = json.dumps(tampered_row, sort_keys=True, separators=(",", ":"))
+    ledger.path.write_text("\n".join(raw_lines) + "\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="hash mismatch"):
+        ledger.verify_chain()
+
+    cli_runner = CliRunner()
+    tamper_cli = cli_runner.invoke(cli, ["drift", str(ledger.path)])
+    assert tamper_cli.exit_code != 0
+
+    # 5. `--live` simulation stub must fail closed instead of printing fake LIVE PASS
+    live_res = cli_runner.invoke(cli, ["probe", "--provider", "anthropic", "--live"])
+    assert live_res.exit_code == 2
+    assert "ALL PROBES PASSED" not in live_res.output
+
+    # 6. Recovered historical incident passes `--fail-on-regression` while single failing run exits 1
+    rec_ledger = HistoryLedger(tmp_path / "rec.jsonl")
+    rec_ledger.append_observations(
+        [
+            _make_obs(phase="cold_seed", cache_read_tokens=0, prefix_sha256="a"),
+            _make_obs(
+                phase="warm_10s", cache_read_tokens=4200, prompt_tokens=5000, prefix_sha256="a"
+            ),
+        ],
+        run_id="ok-1",
+    )
+    rec_ledger.append_observations(
+        [
+            _make_obs(phase="cold_seed", cache_read_tokens=0, prefix_sha256="b"),
+            _make_obs(
+                phase="warm_10s",
+                cache_read_tokens=0,
+                prompt_tokens=5000,
+                invariants_failed=["P1_ZERO_WARM_CACHE_ENGAGEMENT"],
+                prefix_sha256="b",
+            ),
+        ],
+        run_id="bad-2",
+    )
+    rec_ledger.append_observations(
+        [
+            _make_obs(phase="cold_seed", cache_read_tokens=0, prefix_sha256="c"),
+            _make_obs(
+                phase="warm_10s", cache_read_tokens=4200, prompt_tokens=5000, prefix_sha256="c"
+            ),
+        ],
+        run_id="ok-3",
+    )
+    assert (
+        cli_runner.invoke(cli, ["drift", str(rec_ledger.path), "--fail-on-regression"]).exit_code
+        == 0
+    )
+    assert (
+        cli_runner.invoke(cli, ["drift", str(rec_ledger.path), "--fail-on-any-history"]).exit_code
+        == 1
+    )
+
+    # Single-run ledger with FAIL exits 1 under --fail-on-regression AND under runner_main --check-regression
+    single_fail = HistoryLedger(tmp_path / "single_fail.jsonl")
+    single_fail.append_observations(
+        [
+            _make_obs(
+                phase="cold_seed",
+                status=503,
+                usage_field_present=False,
+                invariants_failed=["HTTP_ERROR_503"],
+            )
+        ],
+        run_id="single-1",
+    )
+    assert (
+        cli_runner.invoke(cli, ["drift", str(single_fail.path), "--fail-on-regression"]).exit_code
+        == 1
+    )
+    monkeypatch.setenv("LLM_API_KEY", "test-key")
+    with patch(
+        "cachealign.cache_probe_runner.send_probe_request",
+        MagicMock(return_value={"status": 503, "latency_ms": 10.0, "body": {}}),
+    ):
+        with patch("cachealign.cache_probe_runner.time.sleep", lambda _: None):
+            with pytest.raises(SystemExit) as exc:
+                runner_main(
+                    [
+                        "--route-name",
+                        "s",
+                        "--model",
+                        "m",
+                        "--output-jsonl",
+                        str(tmp_path / "initial_fail.jsonl"),
+                        "--mode",
+                        "daily-smoke",
+                        "--check-regression",
+                    ]
+                )
+            assert exc.value.code == 1
+
+
+def test_shared_run_id_preserves_distinct_routes_and_per_phase_drop(tmp_path: Path):
+    ledger = HistoryLedger(tmp_path / "multi_route.jsonl")
+    batch = [
+        _make_obs(route="route-a", model="model-a", phase="cold_seed", cache_read_tokens=0),
+        _make_obs(
+            route="route-a",
+            model="model-a",
+            phase="warm_10s",
+            cache_read_tokens=4200,
+            prompt_tokens=5000,
+        ),
+        _make_obs(route="route-b", model="model-b", phase="cold_seed", cache_read_tokens=0),
+        _make_obs(
+            route="route-b",
+            model="model-b",
+            phase="warm_10s",
+            cache_read_tokens=0,
+            prompt_tokens=5000,
+            invariants_failed=["P1_ZERO_WARM_CACHE_ENGAGEMENT"],
+        ),
+    ]
+    ledger.append_observations(batch, run_id="shared-batch-1")
+    runs = ledger.load_runs()
+    assert len(runs) == 2
+    assert {r.route_name for r in runs} == {"route-a", "route-b"}
+
+    # Per-phase TTL drop caught even when pooled warm_ctr drops <15%
+    base = [
+        _make_obs(phase="cold_seed", cache_read_tokens=0, prefix_sha256="x"),
+        _make_obs(phase="warm_10s", cache_read_tokens=4250, prompt_tokens=5000, prefix_sha256="x"),
+        _make_obs(
+            phase="affinity_2", cache_read_tokens=4250, prompt_tokens=5000, prefix_sha256="x"
+        ),
+        _make_obs(
+            phase="affinity_3", cache_read_tokens=4250, prompt_tokens=5000, prefix_sha256="x"
+        ),
+        _make_obs(
+            phase="ttl_boundary", cache_read_tokens=4250, prompt_tokens=5000, prefix_sha256="x"
+        ),
+    ]
+    partial_ttl = [
+        _make_obs(phase="cold_seed", cache_read_tokens=0, prefix_sha256="y"),
+        _make_obs(phase="warm_10s", cache_read_tokens=4250, prompt_tokens=5000, prefix_sha256="y"),
+        _make_obs(
+            phase="affinity_2", cache_read_tokens=4250, prompt_tokens=5000, prefix_sha256="y"
+        ),
+        _make_obs(
+            phase="affinity_3", cache_read_tokens=4250, prompt_tokens=5000, prefix_sha256="y"
+        ),
+        _make_obs(
+            phase="ttl_boundary", cache_read_tokens=2000, prompt_tokens=5000, prefix_sha256="y"
+        ),
+    ]
+    p_ledger = HistoryLedger(tmp_path / "ttl_partial.jsonl")
+    p_ledger.append_observations(base, run_id="b1")
+    p_ledger.append_observations(partial_ttl, run_id="b2")
+    reps = detect_ledger_regressions(p_ledger.path)
+    assert [f.code for f in reps[0].regressions] == ["WARM_CTR_DROP"]
+    assert "ttl_boundary" in reps[0].regressions[0].detail
+
+
+def test_daily_observatory_writes_hash_chained_ledger(tmp_path: Path, monkeypatch):
+    import sys
+
+    obs_dir = Path(__file__).resolve().parent.parent / "observatory"
+    if str(obs_dir) not in sys.path:
+        sys.path.insert(0, str(obs_dir))
+    import run_daily_observatory  # type: ignore[import-not-found]
+
+    monkeypatch.setenv("NVIDIA_API_KEY", "test-nim-key")
+    out_jsonl = tmp_path / "daily.jsonl"
+    mock_runner = MagicMock(
+        return_value=[
+            _make_obs(phase="cold_seed", cache_read_tokens=0, prefix_sha256="d1"),
+            _make_obs(
+                phase="warm_10s",
+                cache_read_tokens=4200,
+                prompt_tokens=5000,
+                prefix_sha256="d1",
+            ),
+        ]
+    )
+    rows = run_daily_observatory.run_provider_smoke_probes(
+        mode="daily-smoke",
+        output_jsonl=out_jsonl,
+        provider_filter="nvidia_nim",
+        mock_runner=mock_runner,
+    )
+    assert len(rows) == 2
+    chain = HistoryLedger(out_jsonl).verify_chain()
+    assert chain["valid"] is True
+    assert chain["chained_entries"] == 2
+    assert len(HistoryLedger(out_jsonl).load_runs()) == 1

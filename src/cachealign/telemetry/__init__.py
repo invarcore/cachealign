@@ -7,8 +7,10 @@ from cachealign.telemetry.observatory import (
     ProbeRunSummary,
     RegressionFinding,
     RegressionReport,
+    active_latest_regressions,
     detect_ledger_regressions,
     detect_run_regressions,
+    iter_all_regressions,
 )
 from cachealign.telemetry.reporter import FinOpsReporter, SessionTelemetry
 
@@ -20,6 +22,8 @@ __all__ = [
     "RegressionFinding",
     "RegressionReport",
     "SessionTelemetry",
+    "active_latest_regressions",
     "detect_ledger_regressions",
     "detect_run_regressions",
+    "iter_all_regressions",
 ]

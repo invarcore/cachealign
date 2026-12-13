@@ -2,22 +2,28 @@
 # SPDX-License-Identifier: MIT
 
 """
-Cache Observatory: Append-only JSONL history ledger and cross-run P0-P5 drift detector.
+Cache Observatory: Hash-chained JSONL history ledger and cross-run drift detector.
 
-Ingests ProbeObservation JSONL streams (including historical free-tier logs) and compares
+Ingests ProbeObservation JSONL streams (including legacy unchained logs) and compares
 consecutive runs or baseline vs candidate logs for usage-field parity (P4), warm cache
 engagement (P1), TTL retention (P2), route affinity (P5), cold-seed isolation (P0),
 HTTP availability, and partial cached-token ratio (CTR) drops.
+
+Note: Unkeyed SHA-256 record chaining detects accidental truncation, reordering, or
+mid-file corruption; external anchoring or keyed HMAC/Ed25519 signing is required to
+resist an adversary with write access to the ledger file.
 """
 
 from __future__ import annotations
 
 import hashlib
 import json
+import os
 import uuid
 from collections import defaultdict
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import asdict, dataclass, field
+from datetime import datetime
 from itertools import pairwise
 from pathlib import Path
 from typing import Any
@@ -57,6 +63,40 @@ _INVARIANT_TRANSITIONS: tuple[tuple[str, str, str, str], ...] = (
 )
 
 _WARM_PHASES = frozenset({"warm_10s", "affinity_2", "affinity_3", "ttl_boundary"})
+_GENESIS_PREV_SHA256 = "0" * 64
+
+
+def _compute_entry_sha256(prev_sha256: str, payload: Mapping[str, Any]) -> str:
+    """Compute canonical SHA-256 link hash over prev_sha256 + observation payload."""
+    body = {k: v for k, v in payload.items() if k not in ("prev_entry_sha256", "entry_sha256")}
+    canonical = json.dumps(body, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+    return hashlib.sha256(f"{prev_sha256}\n{canonical}".encode()).hexdigest()
+
+
+def _parse_bool_strict(value: Any, *, default: bool = False) -> bool:
+    if isinstance(value, bool):
+        return value
+    if value is None:
+        return default
+    if isinstance(value, str):
+        lowered = value.strip().lower()
+        if lowered in ("true", "1", "yes"):
+            return True
+        if lowered in ("false", "0", "no", ""):
+            return False
+    return bool(value)
+
+
+def _parse_timestamp_epoch(timestamp: str) -> float | None:
+    if not timestamp:
+        return None
+    try:
+        iso = timestamp.strip()
+        if iso.endswith("Z"):
+            iso = iso[:-1] + "+00:00"
+        return datetime.fromisoformat(iso).timestamp()
+    except ValueError:
+        return None
 
 
 @dataclass(frozen=True)
@@ -78,48 +118,68 @@ class LedgerEntry:
     prefix_sha256: str
     invariants_failed: tuple[str, ...] = field(default_factory=tuple)
     run_id: str | None = None
+    prev_entry_sha256: str | None = None
+    entry_sha256: str | None = None
 
     @classmethod
     def from_mapping(cls, raw: Mapping[str, Any]) -> LedgerEntry:
         """Normalize either a ProbeObservation instance dict or raw JSONL record."""
         required = ("route_name", "model", "probe_phase")
         for key in required:
-            if key not in raw or not str(raw[key]).strip():
+            val = raw.get(key)
+            if val is None or not str(val).strip():
                 raise ValueError(f"Ledger record missing required field {key!r}.")
 
-        invariants = tuple(str(x) for x in (raw.get("invariants_failed") or []))
+        raw_inv = raw.get("invariants_failed")
+        if raw_inv is None:
+            invariants: tuple[str, ...] = ()
+        elif isinstance(raw_inv, (list, tuple)):
+            invariants = tuple(str(x) for x in raw_inv)
+        else:
+            raise ValueError("Ledger record field 'invariants_failed' must be a list.")
+
         cache_write = raw.get("cache_write_tokens")
         cache_read = raw.get("cache_read_tokens")
+        raw_run_id = raw.get("run_id")
+        run_id = (
+            str(raw_run_id).strip() if raw_run_id is not None and str(raw_run_id).strip() else None
+        )
+
         return cls(
             timestamp=str(raw.get("timestamp") or ""),
-            route_name=str(raw["route_name"]),
+            route_name=str(raw["route_name"]).strip(),
             api_format=str(raw.get("api_format") or "openai"),
-            model=str(raw["model"]),
-            probe_phase=str(raw["probe_phase"]),
+            model=str(raw["model"]).strip(),
+            probe_phase=str(raw["probe_phase"]).strip(),
             delay_seconds=float(raw.get("delay_seconds") or 0.0),
             http_status=int(raw.get("http_status") or 0),
             latency_ms=float(raw.get("latency_ms") or 0.0),
             prompt_tokens=int(raw.get("prompt_tokens") or 0),
             cache_write_tokens=int(cache_write) if cache_write is not None else None,
             cache_read_tokens=int(cache_read) if cache_read is not None else None,
-            usage_field_present=bool(raw.get("usage_field_present", False)),
+            usage_field_present=_parse_bool_strict(raw.get("usage_field_present"), default=False),
             prefix_sha256=str(raw.get("prefix_sha256") or ""),
             invariants_failed=invariants,
-            run_id=str(raw["run_id"]) if raw.get("run_id") else None,
+            run_id=run_id,
+            prev_entry_sha256=(
+                str(raw["prev_entry_sha256"]) if raw.get("prev_entry_sha256") else None
+            ),
+            entry_sha256=str(raw["entry_sha256"]) if raw.get("entry_sha256") else None,
         )
 
     def to_record_dict(self) -> dict[str, Any]:
-        """Serialize in canonical ProbeObservation JSONL layout (omitting null run_id if absent)."""
+        """Serialize in canonical ProbeObservation JSONL layout (omitting None optional fields)."""
         payload = asdict(self)
         payload["invariants_failed"] = list(self.invariants_failed)
-        if self.run_id is None:
-            payload.pop("run_id", None)
+        for opt_key in ("run_id", "prev_entry_sha256", "entry_sha256"):
+            if payload.get(opt_key) is None:
+                payload.pop(opt_key, None)
         return payload
 
 
 @dataclass(frozen=True)
 class ProbeRunSummary:
-    """Aggregated P0-P5 telemetry metrics across one multi-phase probe run."""
+    """Aggregated P0/P1/P2/P4/P5 telemetry metrics across one multi-phase probe run."""
 
     run_key: str
     route_name: str
@@ -137,6 +197,9 @@ class ProbeRunSummary:
     invariants_failed: tuple[str, ...]
     http_errors: tuple[int, ...]
     status: str  # "PASS" | "FAIL" | "ERROR"
+    warm_ctr_observable: bool = True
+    ttl_boundary_ctr: float | None = None
+    ok_count: int = 0
 
 
 @dataclass(frozen=True)
@@ -196,6 +259,27 @@ def _to_mapping(item: Any) -> Mapping[str, Any]:
     raise TypeError(f"Unsupported observation record type: {type(item).__name__}")
 
 
+def _phase_ctr(
+    entries: Sequence[LedgerEntry], phase: str | None = None
+) -> tuple[float | None, bool, int, int]:
+    """Compute CTR exclusively across 2xx entries with observable usage fields."""
+    pool = [
+        e
+        for e in entries
+        if (phase is None or e.probe_phase == phase)
+        and e.usage_field_present
+        and e.cache_read_tokens is not None
+        and e.prompt_tokens > 0
+    ]
+    if not pool:
+        return None, False, 0, 0
+    prompt_sum = sum(e.prompt_tokens for e in pool)
+    cached_sum = sum(max(0, int(e.cache_read_tokens or 0)) for e in pool)
+    if prompt_sum <= 0:
+        return None, False, 0, 0
+    return round(cached_sum / prompt_sum, 6), True, prompt_sum, cached_sum
+
+
 def _summarize_group(run_key: str, entries: list[LedgerEntry]) -> ProbeRunSummary:
     first = entries[0]
     ok_2xx = [e for e in entries if 200 <= e.http_status < 300]
@@ -203,23 +287,23 @@ def _summarize_group(run_key: str, entries: list[LedgerEntry]) -> ProbeRunSummar
         sorted({e.http_status for e in entries if not (200 <= e.http_status < 300)})
     )
 
-    all_failures = tuple(sorted({code for e in entries for code in e.invariants_failed}))
+    failure_set = {code for e in entries for code in e.invariants_failed}
+    # Reconcile legacy logs that recorded warm_read > 0 on cold_seed without emitting P0.
+    for e in ok_2xx:
+        if e.probe_phase == "cold_seed" and (e.cache_read_tokens or 0) > 0:
+            failure_set.add("P0_PREWARMED_COLD_SEED")
+    all_failures = tuple(sorted(failure_set))
+
     p4_ok = bool(ok_2xx) and all(
         e.usage_field_present and "P4_MISSING_CACHE_USAGE_FIELD" not in e.invariants_failed
         for e in ok_2xx
     )
 
     warm_entries = [e for e in ok_2xx if e.probe_phase in _WARM_PHASES]
-    warm_prompt = sum(max(0, e.prompt_tokens) for e in warm_entries)
-    warm_cached = sum(max(0, e.cache_read_tokens or 0) for e in warm_entries)
-    warm_ctr = round(warm_cached / warm_prompt, 6) if warm_prompt > 0 else 0.0
-
-    warm_10s = [e for e in ok_2xx if e.probe_phase == "warm_10s"]
-    warm_10s_ctr: float | None = None
-    if warm_10s:
-        p10 = sum(max(0, e.prompt_tokens) for e in warm_10s)
-        c10 = sum(max(0, e.cache_read_tokens or 0) for e in warm_10s)
-        warm_10s_ctr = round(c10 / p10, 6) if p10 > 0 else 0.0
+    warm_ctr_opt, warm_observable, warm_prompt, warm_cached = _phase_ctr(warm_entries)
+    warm_ctr = warm_ctr_opt if warm_ctr_opt is not None else 0.0
+    warm_10s_ctr, _, _, _ = _phase_ctr(warm_entries, "warm_10s")
+    ttl_boundary_ctr, _, _, _ = _phase_ctr(warm_entries, "ttl_boundary")
 
     if http_errors:
         status = "ERROR"
@@ -245,30 +329,59 @@ def _summarize_group(run_key: str, entries: list[LedgerEntry]) -> ProbeRunSummar
         invariants_failed=all_failures,
         http_errors=http_errors,
         status=status,
+        warm_ctr_observable=warm_observable,
+        ttl_boundary_ctr=ttl_boundary_ctr,
+        ok_count=len(ok_2xx),
     )
 
 
 def _group_entries_into_runs(entries: list[LedgerEntry]) -> list[ProbeRunSummary]:
-    """Group flat JSONL observations cleanly into distinct chronological probe runs."""
-    groups: list[tuple[str, list[LedgerEntry]]] = []
-    active_by_signature: dict[tuple[str, str, str], int] = {}
+    """Group JSONL observations chronologically into distinct per-route/model probe runs."""
+    indexed = list(enumerate(entries))
+    indexed.sort(
+        key=lambda pair: (
+            0 if _parse_timestamp_epoch(pair[1].timestamp) is not None else 1,
+            _parse_timestamp_epoch(pair[1].timestamp) or 0.0,
+            pair[0],
+        )
+    )
+    ordered = [pair[1] for pair in indexed]
 
-    for entry in entries:
+    groups: list[tuple[str, list[LedgerEntry]]] = []
+    active_by_signature: dict[tuple[str, str, str, str], int] = {}
+
+    for entry in ordered:
         if entry.run_id:
-            sig = ("run", entry.run_id, "")
-            if sig in active_by_signature:
-                groups[active_by_signature[sig]][1].append(entry)
+            sig = ("run", entry.run_id, entry.route_name, entry.model)
+            existing_idx = active_by_signature.get(sig)
+            if existing_idx is not None:
+                groups[existing_idx][1].append(entry)
             else:
+                key = f"{entry.run_id}:{entry.route_name}:{entry.model}"
+                if all(k != entry.run_id for k, _ in groups) and not any(
+                    o.run_id == entry.run_id
+                    and (o.route_name != entry.route_name or o.model != entry.model)
+                    for o in ordered
+                ):
+                    key = entry.run_id
                 active_by_signature[sig] = len(groups)
-                groups.append((entry.run_id, [entry]))
+                groups.append((key, [entry]))
             continue
 
-        sig = (entry.route_name, entry.model, entry.prefix_sha256)
+        sig = ("legacy", entry.route_name, entry.model, entry.prefix_sha256)
         existing_idx = active_by_signature.get(sig)
-        # Split into a new run if any phase repeats on an identical prefix salt.
         if existing_idx is not None:
-            existing_phases = {e.probe_phase for e in groups[existing_idx][1]}
-            if entry.probe_phase in existing_phases:
+            group_entries = groups[existing_idx][1]
+            existing_phases = {e.probe_phase for e in group_entries}
+            last_ts = _parse_timestamp_epoch(group_entries[-1].timestamp)
+            curr_ts = _parse_timestamp_epoch(entry.timestamp)
+            time_gap_exceeded = (
+                last_ts is not None
+                and curr_ts is not None
+                and (curr_ts - last_ts) > 7200.0
+                and entry.probe_phase != "ttl_boundary"
+            )
+            if entry.probe_phase in existing_phases or time_gap_exceeded:
                 existing_idx = None
 
         if existing_idx is None:
@@ -284,7 +397,7 @@ def _group_entries_into_runs(entries: list[LedgerEntry]) -> list[ProbeRunSummary
 
 
 class HistoryLedger:
-    """Append-only SHA-256-anchored JSONL ledger for provider prompt-cache observations."""
+    """Append-only SHA-256-chained JSONL ledger for provider prompt-cache observations."""
 
     def __init__(self, path: str | Path) -> None:
         self.path = Path(path)
@@ -295,48 +408,10 @@ class HistoryLedger:
             return hashlib.sha256(b"").hexdigest()
         return hashlib.sha256(self.path.read_bytes()).hexdigest()
 
-    def append_observations(
-        self,
-        observations: Sequence[Any],
-        run_id: str | None = None,
-    ) -> str:
-        """Append normalized observations atomically as canonical JSONL lines."""
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        normalized: list[LedgerEntry] = []
-        for item in observations:
-            entry = LedgerEntry.from_mapping(_to_mapping(item))
-            if run_id is not None and entry.run_id is None:
-                entry = LedgerEntry.from_mapping({**entry.to_record_dict(), "run_id": run_id})
-            normalized.append(entry)
-
-        with open(self.path, "a", encoding="utf-8", newline="\n") as f:
-            for entry in normalized:
-                line = json.dumps(
-                    entry.to_record_dict(),
-                    sort_keys=True,
-                    separators=(",", ":"),
-                    ensure_ascii=False,
-                )
-                f.write(line + "\n")
-
-        return self.ledger_sha256()
-
-    @staticmethod
-    def new_run_id(route_name: str) -> str:
-        """Generate a unique sortable run identifier."""
-        return f"{route_name}-{uuid.uuid4().hex[:12]}"
-
-    def load_entries(
-        self,
-        *,
-        route_name: str | None = None,
-        model: str | None = None,
-    ) -> list[LedgerEntry]:
-        """Parse and validate JSONL records from disk."""
+    def _raw_records(self) -> list[tuple[int, dict[str, Any]]]:
         if not self.path.exists():
             return []
-
-        entries: list[LedgerEntry] = []
+        rows: list[tuple[int, dict[str, Any]]] = []
         for line_no, raw_line in enumerate(
             self.path.read_text(encoding="utf-8").splitlines(), start=1
         ):
@@ -353,6 +428,118 @@ class HistoryLedger:
                 raise ValueError(
                     f"Expected JSON object in ledger {self.path} line {line_no}, got {type(parsed).__name__}"
                 )
+            rows.append((line_no, parsed))
+        return rows
+
+    def verify_chain(self) -> dict[str, Any]:
+        """Verify SHA-256 hash-chain integrity across chained ledger records."""
+        records = self._raw_records()
+        chained_count = 0
+        legacy_count = 0
+        last_chained_sha: str | None = None
+        seen_chained = False
+
+        for line_no, raw in records:
+            prev_sha = raw.get("prev_entry_sha256")
+            entry_sha = raw.get("entry_sha256")
+            if prev_sha is None and entry_sha is None:
+                if seen_chained:
+                    raise ValueError(
+                        f"Ledger chain break at {self.path} line {line_no}: "
+                        "unchained entry appears after chained entries."
+                    )
+                legacy_count += 1
+                continue
+
+            if not prev_sha or not entry_sha:
+                raise ValueError(
+                    f"Ledger chain corruption at {self.path} line {line_no}: "
+                    "partial chain fields (expected both prev_entry_sha256 and entry_sha256)."
+                )
+            if last_chained_sha is not None and prev_sha != last_chained_sha:
+                raise ValueError(
+                    f"Ledger chain discontinuity at {self.path} line {line_no}: "
+                    f"expected prev_entry_sha256={last_chained_sha}, got {prev_sha}."
+                )
+            expected_sha = _compute_entry_sha256(str(prev_sha), raw)
+            if str(entry_sha) != expected_sha:
+                raise ValueError(
+                    f"Ledger hash mismatch at {self.path} line {line_no}: "
+                    f"expected entry_sha256={expected_sha}, got {entry_sha}."
+                )
+            seen_chained = True
+            chained_count += 1
+            last_chained_sha = str(entry_sha)
+
+        return {
+            "valid": True,
+            "total_entries": len(records),
+            "chained_entries": chained_count,
+            "legacy_unchained_entries": legacy_count,
+            "head_entry_sha256": last_chained_sha,
+            "ledger_sha256": self.ledger_sha256(),
+        }
+
+    def append_observations(
+        self,
+        observations: Sequence[Any],
+        run_id: str | None = None,
+    ) -> str:
+        """Append normalized SHA-256-chained observations cleanly as canonical JSONL lines."""
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        chain_info = self.verify_chain() if self.path.exists() else {"head_entry_sha256": None}
+        prev_sha = chain_info["head_entry_sha256"] or (
+            self.ledger_sha256()
+            if self.path.exists() and chain_info.get("legacy_unchained_entries", 0) > 0
+            else _GENESIS_PREV_SHA256
+        )
+
+        normalized: list[LedgerEntry] = []
+        for item in observations:
+            entry = LedgerEntry.from_mapping(_to_mapping(item))
+            rec = entry.to_record_dict()
+            if run_id is not None and entry.run_id is None:
+                rec["run_id"] = run_id
+            entry_sha = _compute_entry_sha256(prev_sha, rec)
+            rec["prev_entry_sha256"] = prev_sha
+            rec["entry_sha256"] = entry_sha
+            normalized.append(LedgerEntry.from_mapping(rec))
+            prev_sha = entry_sha
+
+        with open(self.path, "a", encoding="utf-8", newline="\n") as f:
+            for entry in normalized:
+                line = json.dumps(
+                    entry.to_record_dict(),
+                    sort_keys=True,
+                    separators=(",", ":"),
+                    ensure_ascii=False,
+                )
+                f.write(line + "\n")
+            f.flush()
+            os.fsync(f.fileno())
+
+        return self.ledger_sha256()
+
+    @staticmethod
+    def new_run_id(route_name: str) -> str:
+        """Generate a unique sortable run identifier."""
+        return f"{route_name}-{uuid.uuid4().hex[:12]}"
+
+    def load_entries(
+        self,
+        *,
+        route_name: str | None = None,
+        model: str | None = None,
+        verify_chain: bool = False,
+    ) -> list[LedgerEntry]:
+        """Parse and validate JSONL records from disk."""
+        if not self.path.exists():
+            return []
+        if verify_chain:
+            self.verify_chain()
+
+        entries: list[LedgerEntry] = []
+        for line_no, parsed in self._raw_records():
             try:
                 entry = LedgerEntry.from_mapping(parsed)
             except ValueError as exc:
@@ -371,9 +558,10 @@ class HistoryLedger:
         *,
         route_name: str | None = None,
         model: str | None = None,
+        verify_chain: bool = False,
     ) -> list[ProbeRunSummary]:
         """Load entries and aggregate them into ordered ProbeRunSummary records."""
-        entries = self.load_entries(route_name=route_name, model=model)
+        entries = self.load_entries(route_name=route_name, model=model, verify_chain=verify_chain)
         return _group_entries_into_runs(entries)
 
 
@@ -383,7 +571,7 @@ def detect_run_regressions(
     *,
     ctr_drop_threshold: float = 0.15,
 ) -> RegressionReport:
-    """Compare two ProbeRunSummary runs and classify P0-P5 regressions and recoveries."""
+    """Compare two ProbeRunSummary runs and classify invariant regressions and recoveries."""
     if ctr_drop_threshold < 0.0 or ctr_drop_threshold > 1.0:
         raise ValueError("ctr_drop_threshold must lie between 0.0 and 1.0.")
 
@@ -391,7 +579,11 @@ def detect_run_regressions(
     base_fail = set(baseline.invariants_failed)
     curr_fail = set(current.invariants_failed)
 
-    if not baseline.http_errors and current.http_errors:
+    if current.http_errors and (
+        not baseline.http_errors
+        or set(current.http_errors) != set(baseline.http_errors)
+        or current.ok_count < baseline.ok_count
+    ):
         regressions.append(
             RegressionFinding(
                 code="HTTP_AVAILABILITY_REGRESSION",
@@ -400,8 +592,11 @@ def detect_run_regressions(
                 model=current.model,
                 baseline_run_key=baseline.run_key,
                 current_run_key=current.run_key,
-                detail=f"2xx baseline degraded to non-2xx HTTP status {list(current.http_errors)}.",
-                baseline_value="2xx",
+                detail=(
+                    f"HTTP availability degraded ({list(baseline.http_errors) or '2xx'} -> "
+                    f"{list(current.http_errors)}; 2xx ok={baseline.ok_count}->{current.ok_count})."
+                ),
+                baseline_value=list(baseline.http_errors) or "2xx",
                 current_value=list(current.http_errors),
             )
         )
@@ -444,34 +639,49 @@ def detect_run_regressions(
             )
         )
 
-    ctr_delta = round(current.warm_ctr - baseline.warm_ctr, 6)
-    if (
-        baseline.warm_prompt_tokens > 0
-        and current.warm_prompt_tokens > 0
-        and (baseline.warm_ctr - current.warm_ctr) >= (ctr_drop_threshold - 1e-9)
-    ):
-        regressions.append(
-            RegressionFinding(
-                code="WARM_CTR_DROP",
-                severity="high",
-                route_name=current.route_name,
-                model=current.model,
-                baseline_run_key=baseline.run_key,
-                current_run_key=current.run_key,
-                detail=(
-                    f"Warm cached-token ratio dropped by {baseline.warm_ctr - current.warm_ctr:.1%} "
-                    f"({baseline.warm_ctr:.1%} -> {current.warm_ctr:.1%}, "
-                    f"threshold={ctr_drop_threshold:.1%})."
-                ),
-                baseline_value=round(baseline.warm_ctr, 6),
-                current_value=round(current.warm_ctr, 6),
+    both_ctr_observable = (
+        not current.http_errors and baseline.warm_ctr_observable and current.warm_ctr_observable
+    )
+    ctr_delta = round(current.warm_ctr - baseline.warm_ctr, 6) if both_ctr_observable else 0.0
+    if both_ctr_observable:
+        phase_checks: list[tuple[str, float, float]] = [
+            ("warm", baseline.warm_ctr, current.warm_ctr),
+        ]
+        if baseline.warm_10s_ctr is not None and current.warm_10s_ctr is not None:
+            phase_checks.append(("warm_10s", baseline.warm_10s_ctr, current.warm_10s_ctr))
+        if baseline.ttl_boundary_ctr is not None and current.ttl_boundary_ctr is not None:
+            phase_checks.append(
+                ("ttl_boundary", baseline.ttl_boundary_ctr, current.ttl_boundary_ctr)
             )
-        )
 
-    recoveries = tuple(sorted(base_fail - curr_fail))
+        for label, b_val, c_val in phase_checks:
+            if (b_val - c_val) >= (ctr_drop_threshold - 1e-9):
+                regressions.append(
+                    RegressionFinding(
+                        code="WARM_CTR_DROP",
+                        severity="high",
+                        route_name=current.route_name,
+                        model=current.model,
+                        baseline_run_key=baseline.run_key,
+                        current_run_key=current.run_key,
+                        detail=(
+                            f"Cached-token ratio ({label}) dropped by {b_val - c_val:.1%} "
+                            f"({b_val:.1%} -> {c_val:.1%}, threshold={ctr_drop_threshold:.1%})."
+                        ),
+                        baseline_value=round(b_val, 6),
+                        current_value=round(c_val, 6),
+                    )
+                )
+                break
+
+    # HTTP outages never count disappeared cache invariants as "recoveries".
+    recoveries = tuple(sorted(base_fail - curr_fail)) if not current.http_errors else ()
     if regressions:
         overall = "REGRESSION"
-    elif recoveries or (ctr_delta >= ctr_drop_threshold and ctr_drop_threshold > 0):
+    elif not current.http_errors and (
+        recoveries
+        or (both_ctr_observable and ctr_delta >= ctr_drop_threshold and ctr_drop_threshold > 0)
+    ):
         overall = "IMPROVED"
     else:
         overall = "UNCHANGED"
@@ -493,13 +703,18 @@ def detect_ledger_regressions(
     route_name: str | None = None,
     model: str | None = None,
     ctr_drop_threshold: float = 0.15,
+    verify_chain: bool = False,
 ) -> list[RegressionReport]:
     """Compare either consecutive runs in one ledger or baseline-vs-current ledgers per route/model."""
-    current_runs = HistoryLedger(ledger_path).load_runs(route_name=route_name, model=model)
+    current_runs = HistoryLedger(ledger_path).load_runs(
+        route_name=route_name, model=model, verify_chain=verify_chain
+    )
     reports: list[RegressionReport] = []
 
     if baseline_path is not None:
-        base_runs = HistoryLedger(baseline_path).load_runs(route_name=route_name, model=model)
+        base_runs = HistoryLedger(baseline_path).load_runs(
+            route_name=route_name, model=model, verify_chain=verify_chain
+        )
         latest_base: dict[tuple[str, str], ProbeRunSummary] = {}
         for run in base_runs:
             latest_base[(run.route_name, run.model)] = run
@@ -533,6 +748,43 @@ def detect_ledger_regressions(
                 )
             )
     return reports
+
+
+def active_latest_regressions(
+    runs: Sequence[ProbeRunSummary],
+    reports: Sequence[RegressionReport],
+) -> list[RegressionFinding]:
+    """Return regressions active on the latest run per (route_name, model) only."""
+    latest_report: dict[tuple[str, str], RegressionReport] = {}
+    for rep in reports:
+        latest_report[(rep.current.route_name, rep.current.model)] = rep
+
+    latest_run: dict[tuple[str, str], ProbeRunSummary] = {}
+    for run in runs:
+        latest_run[(run.route_name, run.model)] = run
+
+    active: list[RegressionFinding] = []
+    for key, run in latest_run.items():
+        rep = latest_report.get(key)
+        if rep is not None:
+            active.extend(rep.regressions)
+        elif run.status != "PASS":
+            active.append(
+                RegressionFinding(
+                    code="UNRESOLVED_RUN_FAILURE"
+                    if not run.http_errors
+                    else "HTTP_AVAILABILITY_REGRESSION",
+                    severity="critical",
+                    route_name=run.route_name,
+                    model=run.model,
+                    baseline_run_key="(none)",
+                    current_run_key=run.run_key,
+                    detail=f"Single run status={run.status} ({list(run.invariants_failed)}).",
+                    baseline_value=None,
+                    current_value=list(run.invariants_failed),
+                )
+            )
+    return active
 
 
 def iter_all_regressions(reports: Iterable[RegressionReport]) -> list[RegressionFinding]:

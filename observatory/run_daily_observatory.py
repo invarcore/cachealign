@@ -13,16 +13,14 @@ observatory/cache_probe_history.jsonl.
 from __future__ import annotations
 
 import argparse
-import json
 import logging
-import os
 import sys
-from dataclasses import asdict
 from pathlib import Path
 from typing import Any
 
 from cachealign.cache_probe_runner import ProbeObservation, run_probe_sequence
 from cachealign.env import resolve_env_value
+from cachealign.telemetry.observatory import HistoryLedger
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
 logger = logging.getLogger("cache_observatory")
@@ -114,13 +112,15 @@ def run_provider_smoke_probes(
     output_jsonl: Path | str = DEFAULT_HISTORY_FILE,
     provider_filter: str | None = None,
     mock_runner: Any = None,
+    ttl_seconds: int | None = None,
 ) -> list[ProbeObservation]:
     out_path = Path(output_jsonl).resolve()
-    out_path.parent.mkdir(parents=True, exist_ok=True)
+    ledger = HistoryLedger(out_path)
 
     all_observations: list[ProbeObservation] = []
     executed_providers: list[str] = []
     skipped_providers: list[str] = []
+    error_count = 0
 
     for prov in PROVIDER_MATRIX:
         p_id = prov["provider_id"]
@@ -137,7 +137,7 @@ def run_provider_smoke_probes(
             skipped_providers.append(p_id)
             continue
 
-        base_url = os.environ.get(prov["base_url_env"], prov["default_base_url"])
+        base_url = resolve_env_value(prov["base_url_env"]) or prov["default_base_url"]
         logger.info(
             "[*] Executing %s smoke probe for '%s' (%s / %s)...",
             mode,
@@ -148,34 +148,43 @@ def run_provider_smoke_probes(
 
         runner_fn = mock_runner or run_probe_sequence
         try:
-            obs_list = runner_fn(
-                route_name=prov["route_name"],
-                base_url=base_url,
-                api_key=api_key,
-                api_format=prov["api_format"],
-                model=prov["model"],
-                target_tokens=prov["tokens"],
-                mode=mode,
-            )
+            call_kwargs: dict[str, Any] = {
+                "route_name": prov["route_name"],
+                "base_url": base_url,
+                "api_key": api_key,
+                "api_format": prov["api_format"],
+                "model": prov["model"],
+                "target_tokens": prov["tokens"],
+                "mode": mode,
+            }
+            if ttl_seconds is not None and mock_runner is None:
+                call_kwargs["ttl_check_seconds"] = ttl_seconds
+            obs_list = runner_fn(**call_kwargs)
             all_observations.extend(obs_list)
             executed_providers.append(p_id)
 
-            with open(out_path, "a", encoding="utf-8") as f:
-                for obs in obs_list:
-                    f.write(
-                        json.dumps(
-                            asdict(obs), sort_keys=True, separators=(",", ":"), ensure_ascii=False
-                        )
-                        + "\n"
-                    )
-            logger.info("[+] Successfully anchored %d observations for '%s'.", len(obs_list), p_id)
+            anchor_sha = ledger.append_observations(
+                obs_list,
+                run_id=ledger.new_run_id(prov["route_name"]),
+            )
+            logger.info(
+                "[+] Chained %d observations for '%s' (ledger sha256=%s).",
+                len(obs_list),
+                p_id,
+                anchor_sha[:12],
+            )
         except Exception as exc:
+            error_count += 1
             logger.error("[-] Error during probe execution for '%s': %s", p_id, exc)
 
     logger.info("=== Daily Observatory Smoke Probes Complete ===")
     logger.info("  Executed providers: %s", executed_providers or "none")
     logger.info("  Skipped providers (clean 0 exit): %s", skipped_providers)
-    logger.info("  Total new observations: %d", len(all_observations))
+    logger.info(
+        "  Total new observations: %d (runtime errors: %d)", len(all_observations), error_count
+    )
+    if error_count > 0 and mock_runner is None:
+        raise RuntimeError(f"Observatory smoke failed on {error_count} executed provider(s).")
     return all_observations
 
 
@@ -188,6 +197,12 @@ def main(argv: list[str] | None = None) -> int:
         choices=["daily-smoke", "full"],
         default="daily-smoke",
         help="Probe sequence mode",
+    )
+    parser.add_argument(
+        "--ttl-seconds",
+        type=int,
+        default=None,
+        help="Optional TTL idle boundary delay for full mode",
     )
     parser.add_argument(
         "--output-jsonl",
@@ -204,12 +219,16 @@ def main(argv: list[str] | None = None) -> int:
     )
     args = parser.parse_args(argv)
 
-    run_provider_smoke_probes(
-        mode=args.mode,
-        output_jsonl=args.output_jsonl,
-        provider_filter=args.provider,
-    )
-    # Always exit 0 when skipping unconfigured providers
+    try:
+        run_provider_smoke_probes(
+            mode=args.mode,
+            output_jsonl=args.output_jsonl,
+            provider_filter=args.provider,
+            ttl_seconds=args.ttl_seconds,
+        )
+    except RuntimeError:
+        return 1
+    # Clean exit 0 when unconfigured providers were skipped cleanly
     return 0
 
 

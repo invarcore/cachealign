@@ -96,7 +96,9 @@ def validate_envelope_against_oracle(
     p4 = inspect_p4_usage_parity(spec.api_format, response_payload)
     oracle_read_val = _resolve_dotted_path(response_payload, spec.usage_read_path)
     oracle_write_val = (
-        _resolve_dotted_path(response_payload, spec.usage_write_path) if spec.usage_write_path else None
+        _resolve_dotted_path(response_payload, spec.usage_write_path)
+        if spec.usage_write_path
+        else None
     )
 
     drift_flags = list(p4["parity_flags"])
@@ -124,10 +126,7 @@ def validate_envelope_against_oracle(
         "p4_status": p4["p4_status"],
         "drift_flags": sorted(set(drift_flags)),
         "compliant": len(drift_flags) == 0
-        or (
-            drift_flags == ["P4_WRITE_ACCOUNTING_OPAQUE"]
-            and spec.write_accounting == "opaque"
-        ),
+        or (drift_flags == ["P4_WRITE_ACCOUNTING_OPAQUE"] and spec.write_accounting == "opaque"),
     }
 
 

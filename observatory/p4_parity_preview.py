@@ -186,7 +186,12 @@ def audit_oracle_envelope_parity(oracle_path: Path | None = None) -> list[dict[s
         payload, total_toks = sample_payloads.get(
             pid,
             (
-                {"usage": {"prompt_tokens": 2048, "prompt_tokens_details": {"cached_tokens": 1536}}},
+                {
+                    "usage": {
+                        "prompt_tokens": 2048,
+                        "prompt_tokens_details": {"cached_tokens": 1536},
+                    }
+                },
                 2048,
             ),
         )
@@ -253,7 +258,11 @@ def format_markdown_report(report: dict[str, Any]) -> str:
         ]
     )
     for row in report["multirun_live_audit"]:
-        w_note = "Zero / Opaque (`0` or `null`)" if row["all_write_zero_or_opaque"] else "Explicit writes present"
+        w_note = (
+            "Zero / Opaque (`0` or `null`)"
+            if row["all_write_zero_or_opaque"]
+            else "Explicit writes present"
+        )
         lines.append(
             f"| `{row['provider']}` | `{row['arm']}` | {row['turn']} | {row['iterations']} | "
             f"{row['min_cached_tokens']} | {row['max_cached_tokens']} | {w_note} |"
@@ -285,7 +294,11 @@ def format_markdown_report(report: dict[str, Any]) -> str:
             ]
         )
         for row in report["provider_oracle_matrix"]:
-            min_tok = str(row["min_tokens_oracle"]) if row["min_tokens_oracle"] is not None else "backend-dependent"
+            min_tok = (
+                str(row["min_tokens_oracle"])
+                if row["min_tokens_oracle"] is not None
+                else "backend-dependent"
+            )
             flags = ", ".join(row["drift_flags"]) or "NONE"
             lines.append(
                 f"| `{row['provider_id']}` | `{row['caching_mode']}` | {min_tok} | "
@@ -295,9 +308,15 @@ def format_markdown_report(report: dict[str, Any]) -> str:
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="Offline cache-observatory P4 usage-field parity preview")
-    parser.add_argument("--history", type=Path, default=Path("observatory/cache_probe_history.jsonl"))
-    parser.add_argument("--live-logs", type=Path, default=Path("benchmarks/results/multirun_live_logs.jsonl"))
+    parser = argparse.ArgumentParser(
+        description="Offline cache-observatory P4 usage-field parity preview"
+    )
+    parser.add_argument(
+        "--history", type=Path, default=Path("observatory/cache_probe_history.jsonl")
+    )
+    parser.add_argument(
+        "--live-logs", type=Path, default=Path("benchmarks/results/multirun_live_logs.jsonl")
+    )
     parser.add_argument("--oracle", type=Path, default=DEFAULT_ORACLE_PATH)
     parser.add_argument("--format", choices=["markdown", "json"], default="markdown")
     args = parser.parse_args(argv)

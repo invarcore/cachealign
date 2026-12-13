@@ -156,7 +156,7 @@ def parse_usage_fields(api_format: str, body: dict[str, Any]) -> dict[str, Any]:
         c_read = meta.get("cachedContentTokenCount", meta.get("cached_content_token_count"))
         c_write = meta.get("cacheCreationTokenCount")
         prompt_toks = meta.get("promptTokenCount", meta.get("prompt_token_count", 0))
-        present = ("cachedContentTokenCount" in meta) or ("cached_content_token_count" in meta)
+        present = c_read is not None
         return {
             "prompt_tokens": prompt_toks,
             "cache_write_tokens": c_write,
@@ -169,7 +169,7 @@ def parse_usage_fields(api_format: str, body: dict[str, Any]) -> dict[str, Any]:
         c_write = usage.get("cache_creation_input_tokens")
         c_read = usage.get("cache_read_input_tokens")
         inp = usage.get("input_tokens", 0)
-        present = ("cache_read_input_tokens" in usage) or ("cache_creation_input_tokens" in usage)
+        present = (c_read is not None) or (c_write is not None)
         return {
             "prompt_tokens": inp + (c_write or 0) + (c_read or 0),
             "cache_write_tokens": c_write,
@@ -180,7 +180,7 @@ def parse_usage_fields(api_format: str, body: dict[str, Any]) -> dict[str, Any]:
         details = usage.get("prompt_tokens_details") or {}
         c_read = details.get("cached_tokens", usage.get("prompt_cache_hit_tokens"))
         c_write = details.get("cache_creation_tokens", usage.get("prompt_cache_miss_tokens"))
-        present = ("cached_tokens" in details) or ("prompt_cache_hit_tokens" in usage)
+        present = c_read is not None
         return {
             "prompt_tokens": usage.get("prompt_tokens", 0),
             "cache_write_tokens": c_write,
@@ -310,6 +310,7 @@ def run_probe_sequence(
 
     requester = send_fn or send_probe_request
     sleeper = sleep_fn or time.sleep
+    cold_seed_ok = False
 
     for phase_name, delay_s in phases:
         if delay_s > 0:
@@ -326,18 +327,28 @@ def run_probe_sequence(
         failures: list[str] = []
         if not (200 <= http_status < 300):
             failures.append(f"HTTP_ERROR_{http_status}")
+            if phase_name == "cold_seed":
+                cold_seed_ok = False
         else:
+            if phase_name == "cold_seed":
+                cold_seed_ok = True
+            c_read_raw = parsed["cache_read_tokens"]
             if not parsed["usage_field_present"]:
                 failures.append("P4_MISSING_CACHE_USAGE_FIELD")
-            c_read = parsed["cache_read_tokens"] or 0
-            if phase_name == "cold_seed" and c_read > 0:
-                failures.append("P0_PREWARMED_COLD_SEED")
-            elif phase_name == "warm_10s" and c_read == 0:
-                failures.append("P1_ZERO_WARM_CACHE_ENGAGEMENT")
-            elif phase_name in ("affinity_2", "affinity_3") and c_read == 0:
-                failures.append("P5_ROUTE_AFFINITY_COLD_DROP")
-            elif phase_name == "ttl_boundary" and c_read == 0:
-                failures.append("P2_EARLY_TTL_EVICTION")
+
+            if phase_name == "cold_seed":
+                if c_read_raw is not None and c_read_raw > 0:
+                    failures.append("P0_PREWARMED_COLD_SEED")
+            elif not cold_seed_ok:
+                failures.append("NOT_EVALUABLE_NO_COLD_SEED")
+            elif parsed["usage_field_present"] and c_read_raw is not None:
+                c_read = int(c_read_raw)
+                if phase_name == "warm_10s" and c_read == 0:
+                    failures.append("P1_ZERO_WARM_CACHE_ENGAGEMENT")
+                elif phase_name in ("affinity_2", "affinity_3") and c_read == 0:
+                    failures.append("P5_ROUTE_AFFINITY_COLD_DROP")
+                elif phase_name == "ttl_boundary" and c_read == 0:
+                    failures.append("P2_EARLY_TTL_EVICTION")
 
         obs = ProbeObservation(
             timestamp=time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
@@ -346,7 +357,7 @@ def run_probe_sequence(
             model=model,
             probe_phase=phase_name,
             delay_seconds=delay_s,
-            http_status=res.get("status", 0),
+            http_status=http_status,
             latency_ms=res.get("latency_ms", 0.0),
             prompt_tokens=parsed["prompt_tokens"],
             cache_write_tokens=parsed["cache_write_tokens"],
@@ -469,7 +480,15 @@ def main(argv: list[str] | None = None) -> None:
             ctr_drop_threshold=args.ctr_drop_threshold,
         )
         if not reports:
-            print("[REGRESSION_CHECK] status=NO_BASELINE regressions=0")
+            run_failed = any(
+                obs.invariants_failed or not (200 <= obs.http_status < 300) for obs in obs_list
+            )
+            status_label = "FAIL" if run_failed else "PASS"
+            print(
+                f"[REGRESSION_CHECK] status=NO_BASELINE current_status={status_label} regressions=0"
+            )
+            if args.check_regression and run_failed:
+                raise SystemExit(1)
         else:
             latest = reports[-1]
             print(
