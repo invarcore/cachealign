@@ -272,5 +272,129 @@ def exec_command(
         sys.exit(completed.returncode)
 
 
+@cli.command("drift")
+@click.argument("ledger_jsonl", type=click.Path(exists=True, dir_okay=False))
+@click.option(
+    "--baseline-jsonl",
+    type=click.Path(exists=True, dir_okay=False),
+    default=None,
+    help="Compare latest runs against a separate baseline ledger JSONL file.",
+)
+@click.option("--route", "route_name", default=None, help="Filter runs by logical route_name.")
+@click.option("--model", default=None, help="Filter runs by model identifier.")
+@click.option(
+    "--ctr-drop-threshold",
+    type=float,
+    default=0.15,
+    show_default=True,
+    help="Minimum warm CTR drop (0.0-1.0) flagged as WARM_CTR_DROP.",
+)
+@click.option(
+    "--json-output",
+    is_flag=True,
+    default=False,
+    help="Emit structured JSON summary instead of Rich tables.",
+)
+@click.option(
+    "--fail-on-regression",
+    is_flag=True,
+    default=False,
+    help="Exit with code 1 if any P0-P5 or CTR regression is detected.",
+)
+def drift_command(
+    ledger_jsonl: str,
+    baseline_jsonl: str | None,
+    route_name: str | None,
+    model: str | None,
+    ctr_drop_threshold: float,
+    json_output: bool,
+    fail_on_regression: bool,
+) -> None:
+    """Analyze append-only probe JSONL history for P0-P5 and CTR regressions."""
+    from cachealign.telemetry.observatory import (
+        HistoryLedger,
+        detect_ledger_regressions,
+        iter_all_regressions,
+    )
+
+    try:
+        ledger = HistoryLedger(ledger_jsonl)
+        runs = ledger.load_runs(route_name=route_name, model=model)
+        reports = detect_ledger_regressions(
+            ledger_jsonl,
+            baseline_path=baseline_jsonl,
+            route_name=route_name,
+            model=model,
+            ctr_drop_threshold=ctr_drop_threshold,
+        )
+    except ValueError as exc:
+        raise click.ClickException(str(exc)) from exc
+
+    findings = iter_all_regressions(reports)
+    if json_output:
+        payload = {
+            "ledger_file": str(ledger_jsonl),
+            "ledger_sha256": ledger.ledger_sha256(),
+            "run_count": len(runs),
+            "comparison_count": len(reports),
+            "regression_count": len(findings),
+            "comparisons": [r.to_dict() for r in reports],
+        }
+        click.echo(json.dumps(payload, indent=2))
+    else:
+        _render_drift_tables(runs, reports, ledger_sha256=ledger.ledger_sha256())
+
+    if fail_on_regression and findings:
+        sys.exit(1)
+
+
+def _render_drift_tables(runs, reports, *, ledger_sha256: str) -> None:
+    run_table = Table(title="Cache-Observatory Probe Run History")
+    run_table.add_column("Route", style="cyan")
+    run_table.add_column("Model")
+    run_table.add_column("Phases")
+    run_table.add_column("P4", justify="center")
+    run_table.add_column("Warm CTR", justify="right")
+    run_table.add_column("Status", justify="center")
+
+    for run in runs:
+        p4_cell = "[green]YES[/green]" if run.usage_field_present else "[red]NO[/red]"
+        status_cell = (
+            "[bold green]PASS[/bold green]"
+            if run.status == "PASS"
+            else f"[bold red]{run.status}[/bold red]"
+        )
+        run_table.add_row(
+            run.route_name,
+            run.model,
+            ",".join(run.phases),
+            p4_cell,
+            f"{run.warm_ctr:.1%}",
+            status_cell,
+        )
+    console.print(run_table)
+
+    findings = [f for r in reports for f in r.regressions]
+    if findings:
+        reg_table = Table(title="Detected P0-P5 / CTR Regressions")
+        reg_table.add_column("Severity", style="bold red", no_wrap=True)
+        reg_table.add_column("Route / Model", style="cyan")
+        reg_table.add_column("Code", no_wrap=True)
+        reg_table.add_column("Detail")
+        for f in findings:
+            reg_table.add_row(
+                f.severity.upper(),
+                f"{f.route_name} / {f.model}",
+                f.code,
+                f.detail,
+            )
+        console.print(reg_table)
+    else:
+        console.print(
+            f"[bold green]✓ No P0-P5 or CTR regressions detected across {len(reports)} comparison(s).[/bold green]"
+        )
+    console.print(f"[dim]Ledger SHA-256: {ledger_sha256}[/dim]")
+
+
 if __name__ == "__main__":
     cli()

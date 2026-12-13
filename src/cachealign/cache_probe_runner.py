@@ -19,10 +19,15 @@ import unicodedata
 import urllib.error
 import urllib.request
 from collections.abc import Callable
-from dataclasses import asdict, dataclass
+from dataclasses import dataclass
 from typing import Any
 
 from cachealign.env import resolve_env_value
+from cachealign.telemetry.observatory import (
+    HistoryLedger,
+    detect_ledger_regressions,
+    detect_run_regressions,
+)
 
 
 def _nfc(val: str) -> str:
@@ -399,6 +404,22 @@ def main(argv: list[str] | None = None) -> None:
         default=None,
         help="Optional specific environment variable name holding the API key",
     )
+    parser.add_argument(
+        "--baseline-jsonl",
+        default=None,
+        help="Optional baseline ledger JSONL path to compare this run against",
+    )
+    parser.add_argument(
+        "--check-regression",
+        action="store_true",
+        help="Exit non-zero if P0-P5 regressions or CTR drops are detected vs prior run",
+    )
+    parser.add_argument(
+        "--ctr-drop-threshold",
+        type=float,
+        default=0.15,
+        help="Minimum warm CTR drop fraction triggering WARM_CTR_DROP (default: 0.15)",
+    )
     args = parser.parse_args(argv)
 
     api_key = resolve_env_value(
@@ -421,12 +442,11 @@ def main(argv: list[str] | None = None) -> None:
         mode=args.mode,
     )
 
-    with open(args.output_jsonl, "a", encoding="utf-8") as f:
-        for obs in obs_list:
-            f.write(
-                json.dumps(asdict(obs), sort_keys=True, separators=(",", ":"), ensure_ascii=False)
-                + "\n"
-            )
+    ledger = HistoryLedger(args.output_jsonl)
+    ledger_sha256 = ledger.append_observations(
+        obs_list,
+        run_id=ledger.new_run_id(args.route_name),
+    )
 
     print(f"\n=== cache-probe Run Summary ({args.route_name} / {args.model}) ===")
     for obs in obs_list:
@@ -438,9 +458,56 @@ def main(argv: list[str] | None = None) -> None:
             f"read={obs.cache_read_tokens!s:<6} write={obs.cache_write_tokens!s:<6} | {status_str}"
         )
 
-    with open(args.output_jsonl, "rb") as rf:
-        ledger_sha256 = hashlib.sha256(rf.read()).hexdigest()
     print(f"[LEDGER_ANCHOR] file={args.output_jsonl} sha256={ledger_sha256}")
+
+    if args.check_regression or args.baseline_jsonl:
+        reports = _evaluate_latest_regression(
+            ledger_path=args.output_jsonl,
+            baseline_path=args.baseline_jsonl,
+            route_name=args.route_name,
+            model=args.model,
+            ctr_drop_threshold=args.ctr_drop_threshold,
+        )
+        if not reports:
+            print("[REGRESSION_CHECK] status=NO_BASELINE regressions=0")
+        else:
+            latest = reports[-1]
+            print(
+                f"[REGRESSION_CHECK] status={latest.status} regressions={len(latest.regressions)} "
+                f"ctr_delta={latest.ctr_delta:+.4f}"
+            )
+            for finding in latest.regressions:
+                print(f"  [{finding.severity.upper()}] {finding.code}: {finding.detail}")
+            if args.check_regression and latest.regressions:
+                raise SystemExit(1)
+
+
+def _evaluate_latest_regression(
+    *,
+    ledger_path: str,
+    baseline_path: str | None,
+    route_name: str,
+    model: str,
+    ctr_drop_threshold: float,
+):
+    if baseline_path is not None:
+        base_runs = HistoryLedger(baseline_path).load_runs(route_name=route_name, model=model)
+        curr_runs = HistoryLedger(ledger_path).load_runs(route_name=route_name, model=model)
+        if not base_runs or not curr_runs:
+            return []
+        return [
+            detect_run_regressions(
+                base_runs[-1],
+                curr_runs[-1],
+                ctr_drop_threshold=ctr_drop_threshold,
+            )
+        ]
+    return detect_ledger_regressions(
+        ledger_path,
+        route_name=route_name,
+        model=model,
+        ctr_drop_threshold=ctr_drop_threshold,
+    )
 
 
 if __name__ == "__main__":
