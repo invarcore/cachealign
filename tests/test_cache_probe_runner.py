@@ -200,7 +200,7 @@ def test_run_probe_sequence_full_mode_and_invariants():
         phase_idx = len(calls)
         calls.append(phase_idx)
         # Drop cache on warm_10s, affinity, and ttl_boundary to trigger invariant failures
-        read_tokens = 0 if phase_idx in (1, 2, 4) else 1000
+        read_tokens = 0 if phase_idx in (0, 1, 2, 4) else 1000
         return {
             "status": 200,
             "latency_ms": 10.0,

@@ -13,6 +13,11 @@ from typing import Any
 MAX_SCHEMA_RECURSION_DEPTH = 20
 
 
+def _utf16_sort_key(key: str) -> bytes:
+    """RFC 8785 §3.2.3 property sorting order: UTF-16 code units."""
+    return str(key).encode("utf-16-be")
+
+
 def canonicalize_object(
     obj: Any,
     depth: int = 0,
@@ -44,7 +49,7 @@ def canonicalize_object(
         try:
             return {
                 k: canonicalize_object(v, depth=depth + 1, visited=visited)
-                for k, v in sorted(obj.items(), key=lambda item: item[0])
+                for k, v in sorted(obj.items(), key=lambda item: _utf16_sort_key(item[0]))
             }
         finally:
             visited.remove(obj_id)
@@ -71,6 +76,8 @@ def canonicalize_tool_schemas(tools: list[dict[str, Any]] | None) -> list[dict[s
     if not tools:
         return tools
 
+    import json
+
     def _get_tool_identifier(t: dict[str, Any]) -> str:
         # Anthropic format: {"name": "...", "description": "...", "input_schema": {...}}
         if "name" in t:
@@ -78,11 +85,11 @@ def canonicalize_tool_schemas(tools: list[dict[str, Any]] | None) -> list[dict[s
         # OpenAI format: {"type": "function", "function": {"name": "...", ...}}
         if "function" in t and isinstance(t["function"], dict) and "name" in t["function"]:
             return str(t["function"]["name"])
-        return str(t)
+        return json.dumps(t, separators=(",", ":"), ensure_ascii=False)
 
-    # 1. Sort tools deterministically by their identifier
-    sorted_tools = sorted(tools, key=_get_tool_identifier)
+    # 1. Canonicalize dictionary keys within each tool FIRST so unnamed tools
+    #    sort identically regardless of input dict insertion order.
+    canonical_tools = [canonicalize_object(tool) for tool in tools]
 
-    # 2. Canonicalize dictionary keys within each tool
-    canonical_tools = [canonicalize_object(tool) for tool in sorted_tools]
-    return canonical_tools
+    # 2. Sort canonicalized tools deterministically by their identifier.
+    return sorted(canonical_tools, key=lambda t: _utf16_sort_key(_get_tool_identifier(t)))

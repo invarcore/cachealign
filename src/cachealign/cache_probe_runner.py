@@ -339,6 +339,9 @@ def run_probe_sequence(
             if phase_name == "cold_seed":
                 if c_read_raw is not None and c_read_raw > 0:
                     failures.append("P0_PREWARMED_COLD_SEED")
+                    cold_seed_ok = False
+                elif not parsed["usage_field_present"]:
+                    cold_seed_ok = False
             elif not cold_seed_ok:
                 failures.append("NOT_EVALUABLE_NO_COLD_SEED")
             elif parsed["usage_field_present"] and c_read_raw is not None:
@@ -510,8 +513,12 @@ def _evaluate_latest_regression(
     ctr_drop_threshold: float,
 ):
     if baseline_path is not None:
-        base_runs = HistoryLedger(baseline_path).load_runs(route_name=route_name, model=model)
-        curr_runs = HistoryLedger(ledger_path).load_runs(route_name=route_name, model=model)
+        base_runs = HistoryLedger(baseline_path).load_runs(
+            route_name=route_name, model=model, verify_chain=True
+        )
+        curr_runs = HistoryLedger(ledger_path).load_runs(
+            route_name=route_name, model=model, verify_chain=True
+        )
         if not base_runs or not curr_runs:
             return []
         return [
@@ -526,6 +533,7 @@ def _evaluate_latest_regression(
         route_name=route_name,
         model=model,
         ctr_drop_threshold=ctr_drop_threshold,
+        verify_chain=True,
     )
 
 

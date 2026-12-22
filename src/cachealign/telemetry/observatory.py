@@ -84,7 +84,15 @@ def _parse_bool_strict(value: Any, *, default: bool = False) -> bool:
             return True
         if lowered in ("false", "0", "no", ""):
             return False
-    return bool(value)
+    raise ValueError(f"Expected boolean value, got {value!r}")
+
+
+def _parse_int_strict(value: Any, *, field_name: str, default: int = 0) -> int:
+    if isinstance(value, bool):
+        raise ValueError(f"Expected integer for '{field_name}', got bool {value!r}")
+    if value is None:
+        return default
+    return int(value)
 
 
 def _parse_timestamp_epoch(timestamp: str) -> float | None:
@@ -152,11 +160,11 @@ class LedgerEntry:
             model=str(raw["model"]).strip(),
             probe_phase=str(raw["probe_phase"]).strip(),
             delay_seconds=float(raw.get("delay_seconds") or 0.0),
-            http_status=int(raw.get("http_status") or 0),
+            http_status=_parse_int_strict(raw.get("http_status"), field_name="http_status", default=0),
             latency_ms=float(raw.get("latency_ms") or 0.0),
-            prompt_tokens=int(raw.get("prompt_tokens") or 0),
-            cache_write_tokens=int(cache_write) if cache_write is not None else None,
-            cache_read_tokens=int(cache_read) if cache_read is not None else None,
+            prompt_tokens=_parse_int_strict(raw.get("prompt_tokens"), field_name="prompt_tokens", default=0),
+            cache_write_tokens=_parse_int_strict(cache_write, field_name="cache_write_tokens") if cache_write is not None else None,
+            cache_read_tokens=_parse_int_strict(cache_read, field_name="cache_read_tokens") if cache_read is not None else None,
             usage_field_present=_parse_bool_strict(raw.get("usage_field_present"), default=False),
             prefix_sha256=str(raw.get("prefix_sha256") or ""),
             invariants_failed=invariants,
@@ -267,6 +275,7 @@ def _phase_ctr(
         e
         for e in entries
         if (phase is None or e.probe_phase == phase)
+        and 200 <= e.http_status < 300
         and e.usage_field_present
         and e.cache_read_tokens is not None
         and e.prompt_tokens > 0
@@ -274,10 +283,10 @@ def _phase_ctr(
     if not pool:
         return None, False, 0, 0
     prompt_sum = sum(e.prompt_tokens for e in pool)
-    cached_sum = sum(max(0, int(e.cache_read_tokens or 0)) for e in pool)
+    cached_sum = sum(min(e.prompt_tokens, max(0, int(e.cache_read_tokens or 0))) for e in pool)
     if prompt_sum <= 0:
         return None, False, 0, 0
-    return round(cached_sum / prompt_sum, 6), True, prompt_sum, cached_sum
+    return round(min(1.0, cached_sum / prompt_sum), 6), True, prompt_sum, cached_sum
 
 
 def _summarize_group(run_key: str, entries: list[LedgerEntry]) -> ProbeRunSummary:
@@ -456,7 +465,24 @@ class HistoryLedger:
                     f"Ledger chain corruption at {self.path} line {line_no}: "
                     "partial chain fields (expected both prev_entry_sha256 and entry_sha256)."
                 )
-            if last_chained_sha is not None and prev_sha != last_chained_sha:
+            if last_chained_sha is None:
+                if legacy_count == 0:
+                    if str(prev_sha) != _GENESIS_PREV_SHA256:
+                        raise ValueError(
+                            f"Ledger genesis/head-truncation detected at {self.path} line {line_no}: "
+                            f"expected genesis prev_entry_sha256={_GENESIS_PREV_SHA256}, got {prev_sha}."
+                        )
+                else:
+                    raw_lines = [
+                        ln for ln in self.path.read_bytes().splitlines(keepends=True) if ln.strip()
+                    ]
+                    legacy_digest = hashlib.sha256(b"".join(raw_lines[:legacy_count])).hexdigest()
+                    if str(prev_sha) != legacy_digest:
+                        raise ValueError(
+                            f"Ledger legacy prefix tamper detected at {self.path} line {line_no}: "
+                            f"expected prev_entry_sha256={legacy_digest}, got {prev_sha}."
+                        )
+            elif prev_sha != last_chained_sha:
                 raise ValueError(
                     f"Ledger chain discontinuity at {self.path} line {line_no}: "
                     f"expected prev_entry_sha256={last_chained_sha}, got {prev_sha}."
@@ -655,7 +681,7 @@ def detect_run_regressions(
             )
 
         for label, b_val, c_val in phase_checks:
-            if (b_val - c_val) >= (ctr_drop_threshold - 1e-9):
+            if ctr_drop_threshold > 0 and (b_val - c_val) >= (ctr_drop_threshold - 1e-9):
                 regressions.append(
                     RegressionFinding(
                         code="WARM_CTR_DROP",
@@ -766,7 +792,7 @@ def active_latest_regressions(
     active: list[RegressionFinding] = []
     for key, run in latest_run.items():
         rep = latest_report.get(key)
-        if rep is not None:
+        if rep is not None and rep.regressions:
             active.extend(rep.regressions)
         elif run.status != "PASS":
             active.append(
@@ -777,9 +803,9 @@ def active_latest_regressions(
                     severity="critical",
                     route_name=run.route_name,
                     model=run.model,
-                    baseline_run_key="(none)",
+                    baseline_run_key="(none)" if rep is None else rep.baseline.run_key,
                     current_run_key=run.run_key,
-                    detail=f"Single run status={run.status} ({list(run.invariants_failed)}).",
+                    detail=f"Unresolved run status={run.status} ({list(run.invariants_failed)}).",
                     baseline_value=None,
                     current_value=list(run.invariants_failed),
                 )

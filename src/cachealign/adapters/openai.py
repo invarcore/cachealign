@@ -109,14 +109,14 @@ class OpenAIAdapter(ProviderAdapter):
         if not usage:
             return UsageStats()
 
-        total_input = getattr(usage, "prompt_tokens", 0)
-        output_tokens = getattr(usage, "completion_tokens", 0)
-        total_tokens = getattr(usage, "total_tokens", total_input + output_tokens)
+        total_input = int(getattr(usage, "prompt_tokens", 0) or 0)
+        output_tokens = int(getattr(usage, "completion_tokens", 0) or 0)
+        total_tokens = int(getattr(usage, "total_tokens", None) or (total_input + output_tokens))
 
         cached_tokens = 0
         prompt_details = getattr(usage, "prompt_tokens_details", None)
         if prompt_details:
-            cached_tokens = getattr(prompt_details, "cached_tokens", 0)
+            cached_tokens = int(getattr(prompt_details, "cached_tokens", 0) or 0)
 
         hit_rate = (cached_tokens / max(1, total_input)) * 100.0 if total_input > 0 else 0.0
 

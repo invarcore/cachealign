@@ -171,10 +171,10 @@ class AnthropicAdapter(ProviderAdapter):
         if not usage:
             return UsageStats()
 
-        input_tokens = getattr(usage, "input_tokens", 0)
-        output_tokens = getattr(usage, "output_tokens", 0)
-        cache_creation = getattr(usage, "cache_creation_input_tokens", 0)
-        cache_read = getattr(usage, "cache_read_input_tokens", 0)
+        input_tokens = int(getattr(usage, "input_tokens", 0) or 0)
+        output_tokens = int(getattr(usage, "output_tokens", 0) or 0)
+        cache_creation = int(getattr(usage, "cache_creation_input_tokens", 0) or 0)
+        cache_read = int(getattr(usage, "cache_read_input_tokens", 0) or 0)
 
         total_input = input_tokens + cache_creation + cache_read
         hit_rate = (cache_read / max(1, total_input)) * 100.0 if total_input > 0 else 0.0
