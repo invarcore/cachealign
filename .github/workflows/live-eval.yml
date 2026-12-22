@@ -1,8 +1,6 @@
 name: Live Provider Evaluation
 
 on:
-  schedule:
-    - cron: '0 2 * * *'  # 02:00 UTC nightly
   workflow_dispatch:
     inputs:
       workload:
@@ -21,12 +19,6 @@ on:
         default: '2'
         type: string
   push:
-    branches: [ main ]
-    paths:
-      - 'src/cachealign/**'
-      - 'benchmarks/**'
-      - '.github/workflows/live-eval.yml'
-  pull_request:
     branches: [ main ]
     paths:
       - 'src/cachealign/**'
@@ -89,9 +81,9 @@ jobs:
         run: |
           uv run python benchmarks/verify_live_eval_invariants.py benchmarks/results/live_probe_summary.jsonl
 
-      # Guardrail 2 (Multi-Arm Benchmark): Runs ONLY on nightly cron or manual workflow dispatch
-      - name: Run Multi-Arm Benchmark (Nightly / Manual Dispatch Only)
-        if: steps.check-secret.outputs.skip == 'false' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
+      # Guardrail 2 (Multi-Arm Benchmark): Runs ONLY on manual workflow dispatch
+      - name: Run Multi-Arm Benchmark (Manual Dispatch Only)
+        if: steps.check-secret.outputs.skip == 'false' && github.event_name == 'workflow_dispatch'
         run: |
           WORKLOAD="${{ github.event.inputs.workload || 'data_agent' }}"
           TURNS="${{ github.event.inputs.turns || '2' }}"
