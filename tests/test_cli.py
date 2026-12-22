@@ -31,7 +31,7 @@ def test_cli_lint_volatile(tmp_path):
 
     runner = CliRunner()
     result = runner.invoke(cli, ["lint", str(p)])
-    assert result.exit_code == 0
+    assert result.exit_code == 1
     assert "Detected Volatile Anti-Patterns" in result.output
     assert "Current Time:" in result.output
 

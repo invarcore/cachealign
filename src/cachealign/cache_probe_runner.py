@@ -276,6 +276,7 @@ def run_probe_sequence(
     model: str,
     target_tokens: int = 1200,
     ttl_check_seconds: int | None = None,
+    ttl_hint: str | None = None,
     mode: str = "full",
     send_fn: Callable[..., dict[str, Any]] | None = None,
     sleep_fn: Callable[[float], None] | None = None,
@@ -283,6 +284,8 @@ def run_probe_sequence(
 ) -> list[ProbeObservation]:
     if not api_key or not api_key.strip():
         raise ValueError("api_key must be non-empty and non-whitespace.")
+    if ttl_check_seconds is not None and ttl_check_seconds < 0:
+        raise ValueError("ttl_check_seconds must be >= 0.")
     effective_salt = (
         prefix_salt or hashlib.sha256(f"{time.time_ns()}:{route_name}".encode()).hexdigest()[:12]
     )
@@ -303,7 +306,7 @@ def run_probe_sequence(
             ("affinity_2", 2.0),
             ("affinity_3", 2.0),
         ]
-        if ttl_check_seconds:
+        if ttl_check_seconds is not None:
             phases.append(("ttl_boundary", float(ttl_check_seconds)))
     else:
         raise ValueError(f"Unknown mode '{mode}': expected 'full' or 'daily-smoke'")
@@ -315,13 +318,16 @@ def run_probe_sequence(
     for phase_name, delay_s in phases:
         if delay_s > 0:
             sleeper(delay_s)
-        res = requester(
-            base_url=base_url,
-            api_key=api_key.strip(),
-            api_format=api_format,
-            model=model,
-            prefix_text=prefix_text,
-        )
+        req_kwargs: dict[str, Any] = {
+            "base_url": base_url,
+            "api_key": api_key.strip(),
+            "api_format": api_format,
+            "model": model,
+            "prefix_text": prefix_text,
+        }
+        if ttl_hint is not None:
+            req_kwargs["ttl_hint"] = ttl_hint
+        res = requester(**req_kwargs)
         http_status = int(res.get("status", 0) or 0)
         parsed = parse_usage_fields(api_format, res.get("body", {}))
         failures: list[str] = []
@@ -344,6 +350,8 @@ def run_probe_sequence(
                     cold_seed_ok = False
             elif not cold_seed_ok:
                 failures.append("NOT_EVALUABLE_NO_COLD_SEED")
+            elif parsed["usage_field_present"] and c_read_raw is None:
+                failures.append("P4_PARTIAL_CACHE_USAGE_FIELD")
             elif parsed["usage_field_present"] and c_read_raw is not None:
                 c_read = int(c_read_raw)
                 if phase_name == "warm_10s" and c_read == 0:
@@ -396,6 +404,11 @@ def main(argv: list[str] | None = None) -> None:
         type=int,
         default=None,
         help="Optional idle TTL boundary probe in seconds",
+    )
+    parser.add_argument(
+        "--ttl-hint",
+        default=None,
+        help="Optional provider retention hint (e.g., Anthropic ttl='1h' or OpenAI prompt_cache_retention)",
     )
     parser.add_argument(
         "--output-jsonl",
@@ -453,6 +466,7 @@ def main(argv: list[str] | None = None) -> None:
         model=args.model,
         target_tokens=args.tokens,
         ttl_check_seconds=args.ttl_seconds,
+        ttl_hint=args.ttl_hint,
         mode=args.mode,
     )
 

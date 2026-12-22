@@ -141,13 +141,18 @@ class CacheProbeEngine:
             }
             opt_sub = self.adapter.optimize_request(sub_req)
             opt_at = self.adapter.optimize_request(at_req)
+            sub_sys = opt_sub.optimized_kwargs["messages"][0]["content"]
+            at_sys = opt_at.optimized_kwargs["messages"][0]["content"]
             passed = (
-                len(opt_sub.optimized_kwargs["messages"]) == 2
-                and len(opt_at.optimized_kwargs["messages"]) == 2
+                sub_sys == sub_text
+                and at_sys == at_text
+                and opt_sub.optimized_kwargs["messages"][1]["content"] == "hi"
+                and opt_at.optimized_kwargs["messages"][1]["content"] == "hi"
             )
             metrics = {
                 "min_expected_threshold": self.min_expected_threshold,
                 "prefix_chunk_alignment_window": "128 tokens",
+                "synthetic_padding_added": False,
                 "automatic_caching_active": True,
             }
         elif self.provider == "gemini":

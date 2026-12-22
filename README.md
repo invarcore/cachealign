@@ -32,7 +32,7 @@ However, prompt caching strictly requires **exact byte-identical prefix matching
 In real-world multi-turn agent loops (LangGraph, CrewAI, AutoGen, custom ReAct), prompt caches silently bust on every turn due to:
 1. **Volatile Injections**: Placing `Current Time: {now}` or `Turn: {step}` near the top of system prompts changes character 15, invalidating 20,000+ cached tokens downstream.
 2. **JSON Schema Non-Determinism**: Python dictionary serialization produces non-deterministic key orders across worker nodes, causing prefix hash mismatches.
-3. **Provider-Specific Breakpoint Friction**: Anthropic requires explicit `cache_control: {"type": "ephemeral"}` blocks with 1,024-token minimums; Gemini requires managing `CachedContent` TTLs; OpenAI requires strict 1,024-token boundary padding.
+3. **Provider-Specific Breakpoint Friction**: Anthropic requires explicit `cache_control: {"type": "ephemeral"}` blocks with 1,024-token minimums; Gemini requires managing `CachedContent` TTLs; OpenAI automatically caches prefixes $\ge 1,024$ tokens in 128-token increments (no synthetic padding).
 
 **Illustration**: Without prefix alignment, single-character header mutations invalidate downstream KV cache blocks on every turn, multiplying uncached prefill spend.
 
@@ -47,7 +47,7 @@ CacheAlign is a zero-latency optimization layer available in two form factors:
 ### Core Features
 * **RFC 8785 Schema Canonicalization (JCS)**: Deterministically canonicalizes tool schema parameter keys lexicographically under RFC 8785 (JCS) and sorts tool definitions by name, eliminating non-deterministic dictionary serialization with cycle detection and anti-DoS depth limits.
 * **Static/Dynamic Prompt Partitioning**: Detects volatile variables (timestamps, nonces, session counters) and automatically relocates them to the dynamic prompt tail within isolated `<cachealign_ephemeral_context>` XML blocks.
-* **Provider-Native Multi-Breakpoint Injection**: Automatically inserts Anthropic's 4 `cache_control` blocks at optimal boundaries; manages Google Gemini `CachedContent` TTLs.
+* **Provider-Native Multi-Breakpoint Injection**: Automatically inserts up to 3 Anthropic `cache_control` blocks (tools, system, history turn $N-2$) within Anthropic's 4-block limit; manages Google Gemini `CachedContent` TTLs.
 * **Enterprise Security & Isolation**: Injects cryptographic salts (`tenant_id`) to prevent cross-tenant **CacheProbe** timing side-channel attacks; enforces **Fail-Open Policy** (`fail_open=True`) so an optimization bug can never crash a production agent.
 * **Zero Synthetic Padding Guardrail**: Enforces strictly zero synthetic padding tokens on closed-tokenizer APIs, eliminating model prompt boundary distortion.
 * **Multi-Provider Smoke Probes**: Automated daily smoke testing across Anthropic, OpenAI, AWS Bedrock, and NVIDIA NIM GPU endpoints (`observatory/run_daily_observatory.py`).

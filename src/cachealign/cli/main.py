@@ -69,6 +69,7 @@ def lint_file(file_path: str):
             border_style="yellow",
         )
     )
+    sys.exit(1)
 
 
 @cli.command("canonicalize")
