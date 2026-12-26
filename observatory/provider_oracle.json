@@ -33,7 +33,7 @@
       "write_accounting": "explicit",
       "doc_url": "https://platform.claude.com/docs/en/build-with-claude/prompt-caching",
       "verified_at": "2026-12-06",
-      "notes": "Model-dependent minimum threshold (~512-1024+ tokens); exposes explicit write and read token counters."
+      "notes": "Model-dependent minimum threshold (512-4,096 tokens depending on model family; silent 0 cache tokens below floor); exposes explicit write and read token counters."
     },
     {
       "provider_id": "gemini",
@@ -49,7 +49,7 @@
       "write_accounting": "opaque",
       "doc_url": "https://ai.google.dev/gemini-api/docs/caching",
       "verified_at": "2026-12-06",
-      "notes": "4,096-token minimum applies to Gemini 4 implicit caching; lower thresholds apply on Gemini 2.5/3."
+      "notes": "4,096-token minimum applies to Gemini 4 implicit caching; lower thresholds apply on Gemini 2.5/3. Note: monitor scheduled Gemini 4 cache-write pricing change effective 2027-01-12 (re-verify docs before post-Jan-12 sweeps)."
     },
     {
       "provider_id": "nvidia_nim",
@@ -129,7 +129,7 @@
       "write_accounting": "opaque",
       "doc_url": "https://docs.vllm.ai/en/stable/features/automatic_prefix_caching.html",
       "verified_at": "2026-12-06",
-      "notes": "Block granularity defaults to 16 or 64 tokens depending on backend KV attention layout."
+      "notes": "Block granularity defaults to 16 or 64 tokens depending on backend KV attention layout. vLLM v0.36.0 (Dec 2026) adds structured KVCacheEvent (BlockStored / block_hashes) hooks."
     },
     {
       "provider_id": "sglang_radix",
